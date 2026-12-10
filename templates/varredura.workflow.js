@@ -790,10 +790,136 @@ function coverageSummary(paginas, idsAtribuidos, extras) {
 // Maestro
 // ---------------------------------------------------------------------------
 
-/** A orquestracao entra no commit seguinte; por ora so valida os args. */
+/**
+ * Orquestra a rodada. Para cada BLOCO de `leitores` lotes, a cadeia baixa o
+ * lote k e so depois de o baixador DEVOLVER despacha, em paralelo, a leitura
+ * do lote k e a cadeia do lote k+1. Nada mais baixa enquanto um download nao
+ * volta, sem trava nem sleep: e a forma do codigo. O bloco so termina quando
+ * todas as suas leituras terminam; ai comeca o seguinte. Pico: `leitores`
+ * agentes vivos, no maximo 1 baixando. `ler` e `cadeia` nunca lancam.
+ */
 async function maestro(h) {
-  validarArgs(h.args)
-  throw new Error('maestro ainda sem orquestracao')
+  const { agent, parallel, phase, log } = h
+  const cfg = validarArgs(h.args)
+  phase('Listar')
+  let lista
+  if (cfg.lista) {
+    lista = validarLista(cfg.lista, cfg)
+  } else {
+    const r = await agent(montarInstrucaoListagem(cfg),
+      { label: 'listar', phase: 'Listar', schema: ESQUEMAS.lista })
+    lista = validarLista(r, cfg)
+  }
+  const lotes = chunk(lista.ids, cfg.tamanhoLote)
+  const estado = { saldo: cfg.orcamento, pedidos: 0, parada: null }
+  const naoDespachadas = []
+  const falhaDownload = []
+  const problemas = []
+  const paginas = []
+  const registos = lotes.map((ids, i) => ({
+    indice: i, inicio: lista.inicio + i * cfg.tamanhoLote, quantos: ids.length,
+    download: null, leitura: null,
+  }))
+
+  const ler = async (i, idsOk) => {
+    try {
+      if (idsOk.length === 0) return
+      const sep = separador(cfg.pasta)
+      const opcoes = { label: 'ler:' + i, phase: 'Ler', schema: ESQUEMAS.retornoLeitor }
+      if (cfg.agenteLeitor) opcoes.agentType = cfg.agenteLeitor
+      let r = null
+      try {
+        r = await agent(montarInstrucaoLeitor({
+          arquivos: idsOk.map((id) => cfg.pasta + sep + id + '.jpg'), alvo: cfg.alvo,
+        }), opcoes)
+      } catch (e) {
+        problemas.push('lote ' + i + ': leitor falhou')
+      }
+      const v = validarRetornoLeitor(r, idsOk)
+      registos[i].leitura = {
+        paginas: v.paginas.length, semRetorno: v.semRetorno, foraDoLote: v.foraDoLote,
+        problemas: v.problemas,
+      }
+      for (const p of v.paginas) paginas.push(p)
+      for (const m of v.problemas) problemas.push('lote ' + i + ': ' + m)
+    } catch (e) {
+      problemas.push('lote ' + i + ': erro na leitura')
+    }
+  }
+
+  const cadeia = async (bloco, k) => {
+    try {
+      const i = bloco[k]
+      if (estado.parada || estado.saldo < 1) {
+        if (!estado.parada) estado.parada = { motivo: 'orcamento', sinal: null, lote: i }
+        for (const j of bloco.slice(k)) {
+          for (const id of lotes[j]) naoDespachadas.push(id)
+        }
+        return
+      }
+      const concedido = Math.min(estado.saldo, 3 * lotes[i].length)
+      let r = null
+      try {
+        r = await agent(montarInstrucaoDownload(cfg, lotes[i], concedido),
+          { label: 'baixar:' + i, phase: 'Baixar', schema: ESQUEMAS.retornoDownload })
+      } catch (e) {
+        r = null
+      }
+      const d = validarRetornoDownload(r, lotes[i], concedido)
+      estado.saldo -= d.pedidos
+      estado.pedidos += d.pedidos
+      registos[i].download = d
+      for (const id of d.falhou) falhaDownload.push(id)
+      for (const id of d.pendente) naoDespachadas.push(id)
+      if (!d.valido) {
+        estado.parada = { motivo: 'retorno_invalido', sinal: null, lote: i }
+        problemas.push('lote ' + i + ': retorno do baixador invalido; downloads suspensos')
+      } else if (d.sinal) {
+        estado.parada = { motivo: 'servidor', sinal: d.sinal, lote: i }
+      }
+      const ramos = [() => ler(i, d.ok)]
+      if (k + 1 < bloco.length) ramos.push(() => cadeia(bloco, k + 1))
+      await parallel(ramos)
+    } catch (e) {
+      problemas.push('erro na cadeia de downloads')
+    }
+  }
+
+  const indices = lotes.map((_, i) => i)
+  for (const bloco of chunk(indices, cfg.leitores)) {
+    await cadeia(bloco, 0)
+  }
+
+  phase('Consolidar')
+  const ordem = {}
+  lista.ids.forEach((id, n) => { ordem[id] = n })
+  paginas.sort((a, b) => ordem[a.fileId] - ordem[b.fileId])
+  const assentos = markHomonyms(achatar(paginas))
+  const fim = lista.inicio + lista.ids.length
+  const cobreLivro = lista.inicio === 0 && fim >= lista.total
+  const cobertura = coverageSummary(paginas, lista.ids,
+    { falhaDownload, naoDespachadas, janelaCobreLivro: cobreLivro })
+  let proximoInicio = null
+  const primeiroFalta = lista.ids.findIndex((id) => naoDespachadas.indexOf(id) >= 0)
+  if (primeiroFalta >= 0) proximoInicio = lista.inicio + primeiroFalta
+  else if (fim < lista.total) proximoInicio = fim
+  if (naoDespachadas.length) {
+    log(naoDespachadas.length + ' imagens ficaram por baixar nesta rodada; proximoInicio ' +
+      proximoInicio)
+  }
+  return {
+    versao: VERSAO,
+    guid: cfg.guid,
+    janela: { inicio: lista.inicio, quantos: lista.ids.length, total: lista.total, cobreLivro },
+    orcamento: { teto: cfg.orcamento, pedidos: estado.pedidos },
+    parada: estado.parada,
+    lotes: registos,
+    cobertura,
+    candidatos: rankCandidates(assentos, cfg.alvo),
+    paginas,
+    problemas,
+    proximoInicio,
+  }
 }
 
 // --- execucao ---

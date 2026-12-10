@@ -539,7 +539,7 @@ def test_js_fases_usadas_estao_em_meta():
     usadas = set(re.findall(r"phase\('([^']+)'\)", src)) | set(
         re.findall(r"phase: '([^']+)'", src))
     assert titulos == ["Listar", "Baixar", "Ler", "Consolidar"]
-    assert usadas <= set(titulos), usadas - set(titulos)
+    assert usadas and usadas <= set(titulos), usadas - set(titulos)
     assert "const FASES = ['Listar', 'Baixar', 'Ler', 'Consolidar']" in src
 
 
@@ -558,3 +558,345 @@ def test_js_alvo_exemplo_passa_na_validacao():
     r = node("const api = definicoes(['ALVO_EXEMPLO', 'validarAlvo']);"
              "sair([api.ALVO_EXEMPLO, api.validarAlvo(api.ALVO_EXEMPLO)]);", {})
     assert r[0] == r[1] == ALVO_EXEMPLO
+
+
+# --------------------------------------------------------------------------- #
+# CENARIOS: o workflow inteiro com agentes falsos, sem relogio
+# --------------------------------------------------------------------------- #
+# Um cenario e so dados (o mesmo JSON vai para o Node e para o Python):
+#   args       os args do workflow
+#   politica   qual agente pendente o teste solta primeiro:
+#              "baixar_primeiro" (pior caso para acumular leitores) ou "ler_primeiro"
+#   listar     resposta do agente de listagem
+#   baixar     {lote: acao}; ler: {lote: acao}. Acao "ok" (padrao) responde bem;
+#              {"$mesclar": {...}} responde bem com estes campos trocados;
+#              {"$literal": v} responde v; {"$lancar": 1} faz o agente falhar.
+# O baixador falso le a concessao e os ids da LINHA DE COMANDO do prompt, e o
+# leitor falso le os caminhos e o ALVO do prompt: o que se testa e o texto real.
+
+CENARIO_JS = r"""
+const e = lerEntrada();
+const spec = e.spec;
+const fn = (() => {
+  const ctx = contexto();
+  return vm.runInContext('(async function (agent, parallel, pipeline, phase, log, args, ' +
+    'budget) {\n' + corpo() + '\n})', ctx);
+})();
+const TIPOS = { listar: 0, baixar: 1, ler: 2 };
+const chave = (r) => { const [t, i] = r.split(':'); return [TIPOS[t], Number(i || 0)]; };
+const ordenar = (ks) => ks.slice().sort((a, b) => {
+  const x = chave(a), y = chave(b); return x[0] - y[0] || x[1] - y[1]; });
+function escolher(ks) {
+  const ler = ks.filter((k) => k.startsWith('ler:'));
+  const outros = ks.filter((k) => !k.startsWith('ler:'));
+  if (spec.politica === 'ler_primeiro') return (ler[0] || outros[0]);
+  return (outros[0] || ler[0]);
+}
+function respostaOk(rot, prompt) {
+  if (rot.startsWith('baixar:')) {
+    const linha = prompt.split('\n').find((l) => l.indexOf(' download-lote ') >= 0);
+    const t = linha.split(' ');
+    const n = t.indexOf('--orcamento');
+    const concedido = Number(t[n + 1]);
+    const ids = t.slice(n + 2);
+    st.concessoes[rot.split(':')[1]] = concedido;
+    return { versao: 1, pedidos: Math.min(ids.length, concedido), orcamento: concedido,
+      parada: null, sinalServidor: null, erro: null, codigo: 0,
+      itens: ids.map((id) => ({ id, estado: 'ok' })) };
+  }
+  if (rot.startsWith('ler:')) {
+    const linhas = prompt.split('\n');
+    const alvo = JSON.parse(linhas[linhas.indexOf('<<<ALVO') + 1]);
+    const ids = linhas.filter((l) => l.startsWith('- ')).map((l) =>
+      l.split(/[\\/]/).pop().replace(/\.jpg$/, ''));
+    return { paginas: ids.map((id) => ({ fileId: id, estado: 'lida', folio: 'f' + id,
+      anoCabecalho: 1700 + (Number(id) % 30), notas: '',
+      assentos: [{ tipoAssento: 'batismo', transcricao: 'assento ' + id,
+        pessoas: [{ nome: Number(id) % 7 === 0 ? alvo.nome : 'Pessoa ' + id,
+          naturalidade: 'Lugar-X' }],
+        isAlvo: 'nao', isHomonimo: 'nao', confianca: 'media', notas: '' }] })) };
+  }
+  return spec.listar;
+}
+const pend = new Map();
+const st = { fotos: [], eventos: [], picoB: 0, picoL: 0, picoT: 0, agentes: 0, concessoes: {},
+  fases: [], logs: [], opcoes: {}, prompts: {} };
+function agent(prompt, opts) {
+  return new Promise((res, rej) => {
+    const rot = opts.label;
+    if (pend.has(rot) || st.opcoes[rot]) throw new Error('rotulo repetido ' + rot);
+    st.agentes++;
+    st.eventos.push('ini ' + rot);
+    st.opcoes[rot] = { phase: opts.phase || null, agentType: opts.agentType || null,
+      schema: !!opts.schema };
+    st.prompts[rot] = prompt;
+    pend.set(rot, { prompt, res, rej });
+    const ks = [...pend.keys()];
+    st.picoB = Math.max(st.picoB, ks.filter((k) => k.startsWith('baixar:')).length);
+    st.picoL = Math.max(st.picoL, ks.filter((k) => k.startsWith('ler:')).length);
+    st.picoT = Math.max(st.picoT, ks.length);
+  });
+}
+function soltar(rot) {
+  const p = pend.get(rot);
+  pend.delete(rot);
+  st.eventos.push('fim ' + rot);
+  const [tipo, lote] = rot.split(':');
+  const bruta = (spec[tipo] || {})[lote || ''];
+  const acao = bruta && typeof bruta === 'object' ? bruta : {};
+  if (acao.$lancar) return p.rej(new Error('agente falhou'));
+  if ('$literal' in acao) return p.res(acao.$literal);
+  const ok = respostaOk(rot, p.prompt);
+  if (acao.$mesclar) return p.res(Object.assign(ok, acao.$mesclar));
+  return p.res(ok);
+}
+// Claude Code: thunk que lanca vira null; o parallel nunca rejeita.
+const parallel = (thunks) =>
+  Promise.all(thunks.map((t) => Promise.resolve().then(t).catch(() => null)));
+const folga = () => new Promise((r) => setImmediate(r));
+(async () => {
+  let fim = false, resultado = null, erro = null;
+  fn(agent, parallel, null, (t) => st.fases.push(t), (m) => st.logs.push(String(m)),
+    dec(spec.args), { total: null })
+    .then((r) => { resultado = r; fim = true; }, (x) => { erro = String(x.message); fim = true; });
+  for (let n = 0; n < 20000 && !fim; n++) {
+    await folga();
+    if (fim) break;
+    const ks = ordenar([...pend.keys()]);
+    if (!ks.length) throw new Error('workflow parado sem agente pendente');
+    st.fotos.push(ks);
+    soltar(escolher(ks));
+  }
+  if (!fim) throw new Error('o workflow nao terminou');
+  sair({ resultado, erro, st });
+})().catch((x) => { console.error(x); process.exitCode = 1; });
+"""
+
+
+def cenario_js(spec):
+    return node(CENARIO_JS, {"spec": spec})
+
+
+CENARIO_POR_LINGUA = {"js": cenario_js}
+
+
+def cenario(ling, spec):
+    if ling == "js" and NODE is None:
+        pytest.skip("Node opcional fora do CI")
+    return CENARIO_POR_LINGUA[ling](spec)
+
+
+def ids_seq(n, primeiro=1001):
+    return [str(primeiro + i) for i in range(n)]
+
+
+def lista_de(ids, inicio=0, total=None):
+    return {"fromIndex": inicio, "total": len(ids) + inicio if total is None else total,
+            "returned": len(ids), "ids": ids, "conferencia": fnv(ids)}
+
+
+ALVO_CEN = {"nome": "Alvo Exemplo", "naturalidade": "Lugar-X", "anoEvento": None,
+            "margemAnos": 5, "conjuge": None}
+
+
+def args_de(ids=None, **kw):
+    a = {"lista": lista_de(ids if ids is not None else ids_seq(30)),
+         "pasta": "C:\\dados\\livro 1", "raizSkill": "C:\\skill", "alvo": ALVO_CEN}
+    a.update(kw)
+    return a
+
+
+def indice(st, evento):
+    assert evento in st["eventos"], evento
+    return st["eventos"].index(evento)
+
+
+def rotulos(st, prefixo):
+    return [e[4:] for e in st["eventos"] if e.startswith("ini " + prefixo)]
+
+
+LEITOR_MALFORMADO = [None, [], {"paginas": "nenhuma"}, {"paginas": [None]},
+                     {"paginas": [{"fileId": "1013", "estado": "lida", "assentos": "nenhum"}]},
+                     {"paginas": [{"fileId": "1013", "estado": "inventado", "assentos": []}]},
+                     {"paginas": [{"fileId": "1013", "estado": "lida", "assentos": [
+                         {"tipoAssento": "b", "transcricao": "t", "pessoas": [None]}]}]}]
+
+
+@pytest.mark.parametrize("ling", LINGUAGENS)
+@pytest.mark.parametrize("politica", ["baixar_primeiro", "ler_primeiro"])
+def test_c1_um_baixador_por_vez_e_leitura_sobreposta(ling, politica):
+    r = cenario(ling, {"args": args_de(tamanhoLote=12, leitores=2), "politica": politica})
+    st, res = r["st"], r["resultado"]
+    assert r["erro"] is None
+    assert st["picoB"] == 1, "nunca ha 2 baixadores vivos"
+    assert st["picoT"] <= 2, "no maximo `leitores` agentes vivos"
+    # A leitura do lote 0 comeca antes de o download do lote 1 terminar...
+    assert indice(st, "ini ler:0") < indice(st, "fim baixar:1")
+    # ...e o download do lote 2 (bloco seguinte) so depois das leituras 0 e 1.
+    assert indice(st, "ini baixar:2") > max(indice(st, "fim ler:0"), indice(st, "fim ler:1"))
+    assert res["cobertura"]["paginasComRetorno"] == 30
+    assert res["cobertura"]["coberturaCompleta"] is True
+    assert res["parada"] is None and res["proximoInicio"] is None
+    # ids 1001..1030: os multiplos de 7 tem o ALVO; sao triagem ranqueada.
+    assert [c["assento"]["fileId"] for c in res["candidatos"]] == ["1001", "1008", "1015",
+                                                                   "1022", "1029"]
+    assert all(st["opcoes"][k]["schema"] for k in st["opcoes"])
+
+
+@pytest.mark.parametrize("ling", LINGUAGENS)
+@pytest.mark.parametrize("politica", ["baixar_primeiro", "ler_primeiro"])
+def test_c2_um_leitor_da_um_agente_por_vez(ling, politica):
+    r = cenario(ling, {"args": args_de(tamanhoLote=5, leitores=1), "politica": politica})
+    assert r["erro"] is None and r["st"]["picoT"] == 1
+    assert r["st"]["agentes"] == 12  # 6 lotes: 6 baixadores e 6 leitores, um de cada vez
+    assert r["resultado"]["cobertura"]["coberturaCompleta"] is True
+
+
+@pytest.mark.parametrize("ling", LINGUAGENS)
+def test_c2b_pico_de_leitores_e_o_tamanho_do_bloco(ling):
+    """480 ids, orcamento 120, 4 leitores (o prototipo usava 600; a janela maxima e 500).
+    10 lotes lidos, 30 nao despachados, um baixador por vez e exatamente 4 leitores no pico."""
+    r = cenario(ling, {"args": args_de(ids_seq(480), orcamento=120, leitores=4),
+                       "politica": "baixar_primeiro"})
+    st, res = r["st"], r["resultado"]
+    assert r["erro"] is None
+    assert (st["picoB"], st["picoL"], st["picoT"]) == (1, 4, 4)
+    assert len(rotulos(st, "ler:")) == 10
+    assert len(res["cobertura"]["naoDespachadas"]) == 30 * 12
+    assert res["orcamento"] == {"teto": 120, "pedidos": 120}
+
+
+@pytest.mark.parametrize("ling", LINGUAGENS)
+def test_c3_concessao_nunca_passa_do_saldo(ling):
+    r = cenario(ling, {"args": args_de(ids_seq(480), orcamento=120),
+                       "baixar": {"0": {"$mesclar": {"pedidos": 36}}},
+                       "politica": "baixar_primeiro"})
+    st, res = r["st"], r["resultado"]
+    concessoes = [st["concessoes"][str(i)] for i in range(len(st["concessoes"]))]
+    saldo = 120
+    for n, concedido in enumerate(concessoes):
+        assert concedido <= saldo, "lote %d recebeu %d com saldo %d" % (n, concedido, saldo)
+        saldo -= 36 if n == 0 else 12
+    assert concessoes == [36, 36, 36, 36, 36, 36, 24, 12]
+    assert res["orcamento"] == {"teto": 120, "pedidos": 120}
+    assert rotulos(st, "baixar:") == ["baixar:%d" % i for i in range(8)]
+    assert len(res["cobertura"]["naoDespachadas"]) == 32 * 12
+    assert res["proximoInicio"] == 96
+    assert res["parada"]["motivo"] == "orcamento"
+    assert res["janela"] == {"inicio": 0, "quantos": 480, "total": 480, "cobreLivro": True}
+
+
+@pytest.mark.parametrize("ling", LINGUAGENS)
+@pytest.mark.parametrize("acao", [{"$literal": "lixo"}, {"$literal": None}, {"$lancar": 1},
+                                  {"$mesclar": {"pedidos": 99}}])
+def test_c4_baixador_invalido_suspende_os_downloads(ling, acao):
+    r = cenario(ling, {"args": args_de(), "baixar": {"1": acao}, "politica": "ler_primeiro"})
+    st, res = r["st"], r["resultado"]
+    assert r["erro"] is None, "o workflow termina"
+    assert rotulos(st, "baixar:") == ["baixar:0", "baixar:1"], "nenhum outro download"
+    assert rotulos(st, "ler:") == ["ler:0"]
+    assert res["orcamento"]["pedidos"] == 12 + 36, "debito igual a concessao inteira"
+    assert res["cobertura"]["falhaDownload"] == ids_seq(12, 1013)
+    assert res["cobertura"]["naoDespachadas"] == ids_seq(6, 1025)
+    assert res["parada"] == {"motivo": "retorno_invalido", "sinal": None, "lote": 1}
+
+
+@pytest.mark.parametrize("ling", LINGUAGENS)
+@pytest.mark.parametrize("n", range(len(LEITOR_MALFORMADO)))
+def test_c5_leitor_malformado_so_afeta_o_seu_lote(ling, n):
+    base = cenario(ling, {"args": args_de(), "politica": "baixar_primeiro"})["resultado"]
+    r = cenario(ling, {"args": args_de(), "politica": "baixar_primeiro",
+                       "ler": {"1": {"$literal": LEITOR_MALFORMADO[n]}}})
+    res = r["resultado"]
+    assert r["erro"] is None
+    assert res["cobertura"]["semRetorno"] == ids_seq(12, 1013)
+    assert res["cobertura"]["coberturaCompleta"] is False
+    assert res["problemas"], "o problema fica registado"
+    fora = set(ids_seq(12, 1013))
+    assert res["candidatos"] == [c for c in base["candidatos"]
+                                 if c["assento"]["fileId"] not in fora]
+
+
+@pytest.mark.parametrize("ling", LINGUAGENS)
+def test_c6_sinal_do_servidor_para_a_fila(ling):
+    r = cenario(ling, {"args": args_de(ids_seq(60), leitores=4),
+                       "baixar": {"1": {"$mesclar": {"sinalServidor": "429"}}},
+                       "politica": "ler_primeiro"})
+    st, res = r["st"], r["resultado"]
+    assert rotulos(st, "baixar:") == ["baixar:0", "baixar:1"]
+    assert rotulos(st, "ler:") == ["ler:0", "ler:1"], "leituras 0 e 1 rodam"
+    assert res["parada"] == {"motivo": "servidor", "sinal": "429", "lote": 1}
+    assert res["cobertura"]["naoDespachadas"] == ids_seq(36, 1025)
+    assert res["proximoInicio"] == 24
+
+
+@pytest.mark.parametrize("ling", LINGUAGENS)
+def test_c7_lista_pronta_nao_chama_listagem(ling):
+    r = cenario(ling, {"args": args_de(), "politica": "baixar_primeiro"})
+    assert "listar" not in r["st"]["opcoes"]
+
+
+@pytest.mark.parametrize("ling", LINGUAGENS)
+def test_c7_listagem_pelo_agente(ling):
+    ids = ids_seq(12)
+    args = args_de(guid="abc-123", inicio=24, quantos=12)
+    del args["lista"]
+    r = cenario(ling, {"args": args, "politica": "baixar_primeiro",
+                       "listar": lista_de(ids, inicio=24, total=100)})
+    st, res = r["st"], r["resultado"]
+    assert r["erro"] is None
+    assert st["eventos"][0] == "ini listar"
+    assert ('python "C:\\skill\\scripts\\digitarq.py" images "abc-123" --start 24 --max 12 '
+            '--json') in st["prompts"]["listar"]
+    assert res["janela"] == {"inicio": 24, "quantos": 12, "total": 100, "cobreLivro": False}
+    assert res["proximoInicio"] == 36 and res["guid"] == "abc-123"
+
+
+@pytest.mark.parametrize("ling", LINGUAGENS)
+def test_c7_lista_com_conferencia_errada_lanca_sem_baixar(ling):
+    ids = ids_seq(30)
+    ruim = dict(lista_de(ids), ids=ids[:5] + ["1999"] + ids[6:])
+    r = cenario(ling, {"args": args_de(lista=ruim), "politica": "baixar_primeiro"})
+    assert r["erro"] and "conferencia" in r["erro"]
+    assert r["st"]["agentes"] == 0
+    # pelo agente de listagem: so ele corre, nenhum baixador
+    args = args_de(guid="abc-123", quantos=30)
+    del args["lista"]
+    r = cenario(ling, {"args": args, "politica": "baixar_primeiro", "listar": ruim})
+    assert r["erro"] and r["st"]["agentes"] == 1 and rotulos(r["st"], "baixar:") == []
+
+
+@pytest.mark.parametrize("ling", LINGUAGENS)
+@pytest.mark.parametrize("mudanca", [{"leitores": 0}, {"leitores": NAN}, {"leitores": "2"},
+                                     {"leitores": 2.5}, {"leitores": INF},
+                                     {"pasta": "dados\\livro"}, {"lista": None},
+                                     {"orcamento": 0}, {"alvo": {"nome": ""}}])
+def test_c7_args_invalidos_lancam_sem_agente(ling, mudanca):
+    r = cenario(ling, {"args": args_de(**mudanca), "politica": "baixar_primeiro"})
+    assert r["erro"] and r["st"]["agentes"] == 0
+
+
+@pytest.mark.parametrize("ling", LINGUAGENS)
+def test_c9_lista_vazia_da_resultado_vazio_sem_agentes(ling):
+    r = cenario(ling, {"args": args_de([]), "politica": "baixar_primeiro"})
+    res = r["resultado"]
+    assert r["erro"] is None and r["st"]["agentes"] == 0
+    assert res["lotes"] == [] and res["candidatos"] == [] and res["paginas"] == []
+    assert res["janela"] == {"inicio": 0, "quantos": 0, "total": 0, "cobreLivro": True}
+    assert res["orcamento"] == {"teto": 120, "pedidos": 0}
+
+
+@pytest.mark.parametrize("ling", LINGUAGENS)
+def test_leitor_restrito_e_prompt_do_leitor(ling):
+    r = cenario(ling, {"args": args_de(agenteLeitor="leitor-folios", guid="abc-123"),
+                       "politica": "baixar_primeiro"})
+    st = r["st"]
+    for rot, prompt in st["prompts"].items():
+        if rot.startswith("ler:"):
+            assert "curl" not in prompt and "http" not in prompt.lower()
+            assert "python" not in prompt.lower() and "abc-123" not in prompt
+        if rot.startswith("baixar:"):
+            assert "download-lote" in prompt and "curl" not in prompt
+    if ling == "js":
+        assert all(st["opcoes"][k]["agentType"] == ("leitor-folios" if k.startswith("ler:")
+                                                     else None) for k in st["opcoes"])
