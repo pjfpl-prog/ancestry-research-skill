@@ -86,8 +86,9 @@ acesso funcionando:
   e o dobro; para coleta longa, suba a base para 6 a 8 segundos e acrescente uma pausa longa a
   cada dezena de pedidos. Declare antes de começar quantas edições vai pedir, e **pare** se o
   servidor responder 429 ou 5xx repetidos: isso é o servidor a pedir para parar, não um obstáculo.
-- **Cabeçalhos de navegador de verdade**, e `Referer` do visualizador no pedido do PDF (o
-  script já manda os dois).
+- **Identifique-se com honestidade.** O script se apresenta como `hemeroteca-bn-cli/1.0`, com o
+  endereço do projeto, e manda o `Referer` do visualizador no pedido do PDF. Não troque por um
+  User-Agent de navegador para passar: se a BN recusar a identificação, registre o fato no §6.6.
 - **Não burle CAPTCHA.** Se o caminho exige CAPTCHA, ou você resolve à mão, ou aquele material fica
   fora da sua cobertura e você **declara isso**. O script não toca no visualizador oficial.
 
@@ -238,6 +239,18 @@ ativa sozinho quando instalado. `curl` do sistema funciona sem ajuste.
 
 `DocReader.aspx` exige **CAPTCHA por página desde 2025**. Serve para o humano conferir e citar; não
 serve para automação, e este repositório não tenta contornar isso.
+
+### 6.6 Identificação (medido em 09/12/2026)
+
+Num teste curto, um pedido por vez e com pausa sorteada, a lista de ocorrências e o servidor de PDF
+atenderam igual a um navegador o User-Agent do script (`hemeroteca-bn-cli/1.0`), o do
+`python-requests` e o do Chromium com e sem janela: mesmas edições e PDF íntegro (206 com
+`Range`). Para identificação que o servidor não reconhece como navegador, a lista vem sem os
+scripts de *postback* do ASP.NET, mas a tabela é a mesma.
+
+A exceção medida: User-Agent que contém **`Claude`** recebe `403 Request forbidden by
+administrative rules`, com ou sem `Referer`. O navegador embutido em aplicativos do Claude se
+anuncia assim. Para conferir à mão, use um navegador comum.
 
 ---
 
