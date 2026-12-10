@@ -36,7 +36,7 @@ git status --ignored --untracked-files=all
 
 ```bash
 pip install -r scripts/requirements.txt -r scripts/requirements-dev.txt
-ruff check scripts tests
+ruff check scripts tests templates
 pytest -q
 ```
 

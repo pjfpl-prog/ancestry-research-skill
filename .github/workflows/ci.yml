@@ -51,7 +51,7 @@ jobs:
           pip install -r scripts/requirements-dev.txt
 
       - name: Lint
-        run: ruff check scripts tests
+        run: ruff check scripts tests templates
 
       - name: Testes
         run: pytest -q

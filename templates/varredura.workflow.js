@@ -905,7 +905,7 @@ async function maestro(h) {
   else if (fim < lista.total) proximoInicio = fim
   if (naoDespachadas.length) {
     log(naoDespachadas.length + ' imagens ficaram por baixar nesta rodada; proximoInicio ' +
-      proximoInicio)
+      (proximoInicio === null ? 'nenhum' : proximoInicio))
   }
   return {
     versao: VERSAO,

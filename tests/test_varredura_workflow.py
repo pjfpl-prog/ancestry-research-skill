@@ -86,7 +86,8 @@ def node(codigo, entrada):
     r = subprocess.run([NODE, "-e", PRELUDIO_JS + codigo, str(JS)],
                        input=json.dumps(entrada), capture_output=True, text=True,
                        encoding="utf-8", timeout=60)
-    linhas = r.stdout.strip().splitlines()
+    # So a quebra de linha separa: splitlines() tambem parte em U+2028, que o JSON leva cru.
+    linhas = r.stdout.rstrip("\r\n").split("\n")
     assert r.returncode == 0 and linhas and linhas[-1] == "FIM_OK", (
         "Node falhou (codigo %s)\nstdout: %s\nstderr: %s" % (r.returncode, r.stdout[-2000:],
                                                            r.stderr[-4000:]))
@@ -118,11 +119,57 @@ def chamar_js(chamadas):
                             "chamadas": [{"fn": fn, "args": a} for fn, a in chamadas]})
 
 
-LINGUAGENS = ["js"]
+LINGUAGENS = ["js", "py"]
+
+
+# --------------------------------------------------------------------------- #
+# Ponte para o Python (definicoes sem a linha de execucao)
+# --------------------------------------------------------------------------- #
+def definicoes_py():
+    src = PY.read_text(encoding="utf-8")
+    partes = src.split(MARCA_PY)
+    assert len(partes) == 2, "marcador de execucao ausente ou repetido"
+    g = {"__name__": "varredura_workflow_definicoes"}
+    exec(compile(partes[0], str(PY), "exec"), g)
+    return g
+
+
+def snake(nome):
+    """Regra unica de nomes: camelCase do JS -> snake_case do Python."""
+    return re.sub(r"(?<!^)([A-Z])", lambda m: "_" + m.group(1).lower(), nome)
+
+
+def _dec_py(v):
+    if isinstance(v, list):
+        return [_dec_py(x) for x in v]
+    if isinstance(v, dict):
+        if "$nan" in v:
+            return float("nan")
+        if "$inf" in v:
+            return float("inf")
+        if "$ninf" in v:
+            return float("-inf")
+        return {k: _dec_py(x) for k, x in v.items()
+                if not (isinstance(x, dict) and x.get("$undef"))}
+    return v
+
+
+def chamar_py(chamadas):
+    g = definicoes_py()
+    out = []
+    for fn, args in chamadas:
+        try:
+            v = g[snake(fn)](*_dec_py(args))
+            out.append({"ok": json.loads(json.dumps(v))})
+        except ValueError as exc:  # so a recusa do proprio maestro (falha) conta
+            out.append({"erro": str(exc)})
+        except Exception as exc:  # noqa: BLE001 - qualquer outra e defeito
+            out.append({"estranho": repr(exc)})
+    return out
 
 
 def chamar(ling, chamadas):
-    return chamar_js(chamadas)
+    return chamar_js(chamadas) if ling == "js" else chamar_py(chamadas)
 
 
 def fnv(ids):
@@ -900,3 +947,266 @@ def test_leitor_restrito_e_prompt_do_leitor(ling):
     if ling == "js":
         assert all(st["opcoes"][k]["agentType"] == ("leitor-folios" if k.startswith("ler:")
                                                      else None) for k in st["opcoes"])
+
+
+# --------------------------------------------------------------------------- #
+# Cenarios no Python, com as primitivas do Antigravity substituidas
+# --------------------------------------------------------------------------- #
+# Modelo das primitivas (arquivo local run-workflow/SKILL.md do Antigravity):
+# `agent(prompt, schema, role=...)` e preguicoso (so corre quando aguardado) e
+# exige schema; `parallel(itens, fn)` corre tudo junto e, se um falhar, cancela
+# os outros e propaga a falha. O agente falso fica pendente ate o teste o soltar,
+# pela mesma politica do Node: sem relogio, os dois lados veem a mesma agenda.
+_TIPOS = {"listar": 0, "baixar": 1, "ler": 2}
+
+
+def _chave(rot):
+    tipo, _, n = rot.partition(":")
+    return (_TIPOS[tipo], int(n or 0))
+
+
+def _escolher(ks, politica):
+    ler = [k for k in ks if k.startswith("ler:")]
+    outros = [k for k in ks if not k.startswith("ler:")]
+    if politica == "ler_primeiro":
+        return (ler or outros)[0]
+    return (outros or ler)[0]
+
+
+def _resposta_ok(rot, prompt, spec, st):
+    if rot.startswith("baixar:"):
+        linha = next(x for x in prompt.split("\n") if " download-lote " in x)
+        t = linha.split(" ")
+        n = t.index("--orcamento")
+        concedido = int(t[n + 1])
+        ids = t[n + 2:]
+        st["concessoes"][rot.split(":")[1]] = concedido
+        return {"versao": 1, "pedidos": min(len(ids), concedido), "orcamento": concedido,
+                "parada": None, "sinalServidor": None, "erro": None, "codigo": 0,
+                "itens": [{"id": i, "estado": "ok"} for i in ids]}
+    if rot.startswith("ler:"):
+        linhas = prompt.split("\n")
+        alvo = json.loads(linhas[linhas.index("<<<ALVO") + 1])
+        ids = [re.split(r"[\\/]", x)[-1][:-len(".jpg")] for x in linhas if x.startswith("- ")]
+        return {"paginas": [{
+            "fileId": i, "estado": "lida", "folio": "f" + i, "anoCabecalho": 1700 + int(i) % 30,
+            "notas": "",
+            "assentos": [{"tipoAssento": "batismo", "transcricao": "assento " + i,
+                          "pessoas": [{"nome": alvo["nome"] if int(i) % 7 == 0
+                                       else "Pessoa " + i, "naturalidade": "Lugar-X"}],
+                          "isAlvo": "nao", "isHomonimo": "nao", "confianca": "media",
+                          "notas": ""}]} for i in ids]}
+    return spec.get("listar")
+
+
+def cenario_py(spec):
+    import ast
+    import asyncio
+    import contextlib
+    import io
+
+    codigo = compile(PY.read_text(encoding="utf-8"), str(PY), "exec",
+                     flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+    st = {"fotos": [], "eventos": [], "picoB": 0, "picoL": 0, "picoT": 0, "agentes": 0,
+          "concessoes": {}, "fases": [], "logs": [], "opcoes": {}, "prompts": {}}
+
+    async def principal():
+        laco = asyncio.get_running_loop()
+        pend = {}
+
+        class Agente:
+            def __init__(self, prompt=None, schema=None, role=None, type_name="self", **kw):
+                assert schema is not None, "no Antigravity o schema e obrigatorio"
+                assert role, "role identifica o agente no cartao"
+                self.prompt, self.role, self.schema, self._fut = prompt, role, schema, None
+
+            def __await__(self):
+                if self._fut is None:  # preguicoso: so existe quando aguardado
+                    rot = self.role
+                    assert rot not in st["opcoes"], "rotulo repetido " + rot
+                    self._fut = laco.create_future()
+                    st["agentes"] += 1
+                    st["eventos"].append("ini " + rot)
+                    st["opcoes"][rot] = {"phase": None, "agentType": None, "schema": True}
+                    st["prompts"][rot] = self.prompt
+                    pend[rot] = self
+                    ks = list(pend)
+                    st["picoB"] = max(st["picoB"], len([k for k in ks if k.startswith("baixar:")]))
+                    st["picoL"] = max(st["picoL"], len([k for k in ks if k.startswith("ler:")]))
+                    st["picoT"] = max(st["picoT"], len(ks))
+                return self._fut.__await__()
+
+        def soltar(rot):
+            ag = pend.pop(rot)
+            st["eventos"].append("fim " + rot)
+            tipo, _, lote = rot.partition(":")
+            bruta = (spec.get(tipo) or {}).get(lote) if tipo != "listar" else None
+            acao = bruta if isinstance(bruta, dict) else {}
+            if acao.get("$lancar"):
+                ag._fut.set_exception(RuntimeError("agente falhou"))
+                return
+            if "$literal" in acao:
+                ag._fut.set_result(acao["$literal"])
+                return
+            ok = _resposta_ok(rot, ag.prompt, spec, st)
+            if "$mesclar" in acao:
+                ok.update(acao["$mesclar"])
+            ag._fut.set_result(ok)
+
+        async def parallel(itens, fn):
+            tarefas = [asyncio.ensure_future(fn(x)) for x in itens]
+            try:
+                return list(await asyncio.gather(*tarefas))
+            except BaseException:
+                for t in tarefas:
+                    t.cancel()
+                raise
+
+        g = {"__name__": "varredura_workflow", "args": _dec_py(spec["args"]),
+             "agent": Agente, "parallel": parallel, "phase": st["fases"].append,
+             "log": lambda *m: st["logs"].append(" ".join(str(x) for x in m))}
+        saida = io.StringIO()
+        with contextlib.redirect_stdout(saida):
+            tarefa = asyncio.ensure_future(eval(codigo, g))
+
+            async def assentar():
+                # Corre o laco ate nada mudar: o equivalente do setImmediate do Node.
+                parado, antes = 0, None
+                for _ in range(5000):
+                    await asyncio.sleep(0)
+                    agora = (len(st["eventos"]), len(pend), tarefa.done())
+                    parado = parado + 1 if agora == antes else 0
+                    antes = agora
+                    if parado >= 20:
+                        return
+            for _ in range(20000):
+                await assentar()
+                if tarefa.done():
+                    break
+                ks = sorted(pend, key=_chave)
+                assert ks, "workflow parado sem agente pendente"
+                st["fotos"].append(ks)
+                soltar(_escolher(ks, spec["politica"]))
+            assert tarefa.done(), "o workflow nao terminou"
+        if tarefa.exception() is not None:
+            exc = tarefa.exception()
+            assert isinstance(exc, ValueError), "excecao que nao e recusa: %r" % exc
+            return {"resultado": None, "erro": str(exc), "st": st}
+        linhas = saida.getvalue().strip().splitlines()
+        assert len(linhas) == 1, "o script imprime um unico JSON"
+        return {"resultado": json.loads(linhas[0]), "erro": None, "st": st}
+
+    return json.loads(json.dumps(asyncio.run(principal())))
+
+
+CENARIO_POR_LINGUA["py"] = cenario_py
+
+
+# --------------------------------------------------------------------------- #
+# Os dois maestros nao divergem
+# --------------------------------------------------------------------------- #
+CENARIOS_ESPELHO = {
+    "c1_baixar_primeiro": {"args": args_de(tamanhoLote=12, leitores=2),
+                           "politica": "baixar_primeiro"},
+    "c1_ler_primeiro": {"args": args_de(tamanhoLote=12, leitores=2), "politica": "ler_primeiro"},
+    "c2_um_por_vez": {"args": args_de(tamanhoLote=5, leitores=1), "politica": "baixar_primeiro"},
+    "prototipo_4_leitores": {"args": args_de(ids_seq(480), orcamento=120, leitores=4),
+                             "politica": "baixar_primeiro"},
+    "prototipo_4_leitores_ler": {"args": args_de(ids_seq(480), orcamento=120, leitores=4),
+                                 "politica": "ler_primeiro"},
+    "c3_concessao": {"args": args_de(ids_seq(480), orcamento=120),
+                     "baixar": {"0": {"$mesclar": {"pedidos": 36}}},
+                     "politica": "baixar_primeiro"},
+    "c4_lixo": {"args": args_de(), "baixar": {"1": {"$literal": "lixo"}},
+                "politica": "ler_primeiro"},
+    "c4_lanca": {"args": args_de(), "baixar": {"1": {"$lancar": 1}}, "politica": "ler_primeiro"},
+    "c5_leitor_lanca": {"args": args_de(), "ler": {"1": {"$lancar": 1}},
+                        "politica": "baixar_primeiro"},
+    "c5_leitor_malformado": {"args": args_de(), "ler": {"0": {"$literal": LEITOR_MALFORMADO[4]}},
+                             "politica": "baixar_primeiro"},
+    "c6_429": {"args": args_de(ids_seq(60), leitores=4),
+               "baixar": {"1": {"$mesclar": {"sinalServidor": "429"}}},
+               "politica": "ler_primeiro"},
+    "c7_listagem": {"args": {k: v for k, v in args_de(guid="abc-123", inicio=24,
+                                                       quantos=12).items() if k != "lista"},
+                    "listar": lista_de(ids_seq(12), inicio=24, total=100),
+                    "politica": "baixar_primeiro"},
+    "c9_vazia": {"args": args_de([]), "politica": "baixar_primeiro"},
+}
+
+
+@precisa_node
+@pytest.mark.parametrize("nome", sorted(CENARIOS_ESPELHO))
+def test_js_e_python_tem_o_mesmo_resultado_e_a_mesma_agenda(nome):
+    """Mesmos args e mesma politica: o mesmo resultado, a mesma sequencia de agentes
+    iniciados e terminados, os mesmos picos (baixadores, leitores, total) e as mesmas
+    concessoes. A agenda (`fotos`) e o conjunto de agentes pendentes antes de cada
+    soltura; igualdade dela prova que os dois maestros despacham na mesma ordem."""
+    spec = CENARIOS_ESPELHO[nome]
+    js, py = cenario_js(spec), cenario_py(spec)
+    assert js["erro"] is None and py["erro"] is None
+    assert py["resultado"] == js["resultado"]
+    for campo in ("picoB", "picoL", "picoT", "agentes", "concessoes", "fotos", "eventos",
+                  "fases", "logs", "prompts"):
+        assert py["st"][campo] == js["st"][campo], campo
+    print("%s: picoB %d picoL %d picoT %d agentes %d (JS = Python)"
+          % (nome, js["st"]["picoB"], js["st"]["picoL"], js["st"]["picoT"], js["st"]["agentes"]))
+
+
+@precisa_node
+def test_n11_esquemas_fases_e_constantes_iguais():
+    js = node("const api = definicoes(['ESQUEMAS', 'FASES', 'ALVO_EXEMPLO', 'ESTADOS_DOWNLOAD', "
+              "'ESTADOS_PAGINA', 'PYTHONS', 'ESPACOS', 'NOTA_HOMONIMO', 'meta']);"
+              "sair(api);", {})
+    py = definicoes_py()
+    assert js["ESQUEMAS"] == py["ESQUEMAS"]
+    assert js["FASES"] == py["FASES"] == [f["title"] for f in js["meta"]["phases"]]
+    for nome in ("ALVO_EXEMPLO", "ESTADOS_DOWNLOAD", "ESTADOS_PAGINA", "PYTHONS", "ESPACOS",
+                 "NOTA_HOMONIMO"):
+        assert js[nome] == py[nome], nome
+    # O espaco aparado tem de ser o do String.prototype.trim do JS.
+    assert node("sair(' \\t\\n\\u000b\\f\\r\\u00a0\\u1680\\u2000\\u2001\\u2002\\u2003\\u2004"
+                "\\u2005\\u2006\\u2007\\u2008\\u2009\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000"
+                "\\ufeff'.trim());", {}) == ""
+
+
+def test_funcoes_com_o_mesmo_nome_nas_duas_linguagens():
+    js = _texto_js()
+    nomes_js = set(re.findall(r"^(?:async )?function (\w+)\(", js, re.M))
+    py = definicoes_py()
+    # aparar: no Python e str.strip(ESPACOS), com os mesmos espacos (ver N11)
+    publicas = {n for n in nomes_js if n != "aparar"}
+    faltam = sorted(n for n in publicas
+                    if snake(n) not in py and "_" + snake(n) not in py)
+    assert not faltam, faltam
+
+
+def _arvore_py():
+    import ast
+    src = PY.read_text(encoding="utf-8")
+    defs, execucao = src.split(MARCA_PY)
+    return ast, ast.parse(defs, feature_version=(3, 8)), execucao
+
+
+def test_py_formato_e_linha_de_execucao():
+    _, _, execucao = _arvore_py()
+    linhas = [x for x in execucao.splitlines() if x.strip()]
+    assert linhas == ["print(json.dumps(await maestro(args, agent, parallel, phase, log)))"
+                      "  # noqa: F704, F821"]
+
+
+def test_c8_python_sem_rede_disco_relogio_nem_sorteio():
+    """C8 no Python, por AST: so importa json e unicodedata; nada de open, eval, exec,
+    subprocess, socket, time, random. A sintaxe e de Python 3.8 (o do Antigravity)."""
+    ast, arvore, _ = _arvore_py()
+    importados = set()
+    for no in ast.walk(arvore):
+        assert not isinstance(no, ast.ImportFrom), "import from"
+        if isinstance(no, ast.Import):
+            importados |= {a.name for a in no.names}
+    assert importados == {"json", "unicodedata"}
+    nomes = {no.id for no in ast.walk(arvore) if isinstance(no, ast.Name)}
+    proibidos = {"open", "eval", "exec", "compile", "__import__", "input", "globals",
+                 "subprocess", "socket", "urllib", "requests", "time", "random", "datetime",
+                 "os", "sys", "asyncio"}
+    assert not nomes & proibidos, nomes & proibidos
