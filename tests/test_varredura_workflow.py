@@ -1266,3 +1266,12 @@ def test_identidade_honesta_no_digitarq():
     sys.path.insert(0, str(RAIZ / "scripts"))
     import digitarq
     assert digitarq.USER_AGENT == "digitarq-cli/2.0 (+ancestry-research-skill)"
+
+
+@pytest.mark.parametrize("caminho", [JS, PY, DIGITARQ], ids=lambda p: p.name)
+def test_fonte_em_ascii(caminho):
+    """Convencao do repositorio (CONTRIBUTING): fonte em ASCII. Os espacos que o trim do
+    JS remove ficam escritos como escapes, nao como caracteres invisiveis."""
+    texto = caminho.read_text(encoding="utf-8")
+    fora = sorted({hex(ord(c)) for c in texto if ord(c) > 127})
+    assert not fora, fora

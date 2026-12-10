@@ -48,8 +48,8 @@ const ESTADOS_PAGINA = ['lida', 'sem_assento', 'ilegivel', 'precisa_realce', 'fa
 const PYTHONS = ['python', 'python3', 'py']
 // Espacos que JS String.prototype.trim remove; escritos a mao para o irmao
 // Python remover exatamente os mesmos.
-const ESPACOS = ' \t\n\u000b\f\r         ' +
-  '        　﻿'
+const ESPACOS = ' \t\n\u000b\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006' +
+  '\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'
 
 // ALVO de exemplo, so com placeholders: o operador passa o seu em args.alvo.
 // Ver references/00-metodologia.md sobre como definir o muro.

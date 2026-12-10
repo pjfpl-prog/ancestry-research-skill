@@ -35,8 +35,8 @@ ESTADOS_DOWNLOAD = ["ok", "cache", "falhou", "pendente"]
 ESTADOS_PAGINA = ["lida", "sem_assento", "ilegivel", "precisa_realce", "falha_arquivo"]
 PYTHONS = ["python", "python3", "py"]
 # Os mesmos espacos que JS String.prototype.trim remove (str.strip() remove outros).
-ESPACOS = (" \t\n\u000b\f\r         "
-           "        　﻿")
+ESPACOS = (" \t\n\u000b\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+           "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff")
 MAX_SEGURO = 2 ** 53 - 1
 
 # ALVO de exemplo, so com placeholders: o operador passa o seu em args["alvo"].
