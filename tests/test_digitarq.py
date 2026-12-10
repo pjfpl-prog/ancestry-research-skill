@@ -307,7 +307,9 @@ def test_images_cli_preserva_inicio_do_lote(monkeypatch, capsys):
     monkeypatch.setattr(digitarq, "_get_json", fake)
     assert digitarq.main(["images", "guid", "--start", "5", "--max", "1", "--json"]) == 0
     output = json.loads(capsys.readouterr().out)
-    assert output == {"fromIndex": 5, "total": 10, "returned": 1, "results": [{"id": 6}]}
+    # `ids` e `conferencia` entraram para o maestro de varredura (FNV-1a de "6").
+    assert output == {"fromIndex": 5, "total": 10, "returned": 1, "results": [{"id": 6}],
+                      "ids": ["6"], "conferencia": "fnv1a32:330ca589"}
 
 
 @pytest.mark.parametrize("start, limit", [(-1, 1), (0, 0), (0, -1)])

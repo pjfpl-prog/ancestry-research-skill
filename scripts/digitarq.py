@@ -628,6 +628,34 @@ def list_images(session, guid, limit=None, delay=DEFAULT_DELAY, start=0):
     return imagens, total
 
 
+def conferencia_ids(ids):
+    """
+    Soma de conferencia da lista de fileIds: FNV-1a de 32 bits sobre os ids unidos
+    por virgula, como "fnv1a32:" + 8 hexadecimais. Nao e seguranca: serve para o
+    maestro de varredura apanhar um digito trocado quando a lista passa por um
+    agente (o mesmo calculo existe no template JS e no Python, com os mesmos vetores).
+    """
+    h = 0x811C9DC5
+    for byte in ",".join(ids).encode("ascii"):
+        h ^= byte
+        h = (h * 16777619) & 0xFFFFFFFF
+    return "fnv1a32:%08x" % h
+
+
+def _ids_numericos(imagens):
+    """Ids como texto, ou None se algum nao for 1 a 15 digitos ASCII."""
+    ids = []
+    for item in imagens:
+        ident = item.get("id") if isinstance(item, dict) else None
+        if isinstance(ident, bool) or not isinstance(ident, (int, str)):
+            return None
+        texto = str(ident)
+        if not _RE_FILE_ID.fullmatch(texto):
+            return None
+        ids.append(texto)
+    return ids
+
+
 def cmd_images(args):
     _guid(args.guid)
     session = _session()
@@ -635,9 +663,20 @@ def cmd_images(args):
                                  start=args.start)
 
     if args.json:
-        print(json.dumps({"fromIndex": args.start, "total": total,
-                          "returned": len(imagens), "results": imagens},
-                         ensure_ascii=False, indent=2))
+        saida = {"fromIndex": args.start, "total": total,
+                 "returned": len(imagens), "results": imagens}
+        # `ids` e `conferencia` sao o que o maestro de varredura consome. So saem
+        # quando todos os ids sao numericos: um id fora do formato nao pode ser
+        # baixado pelo download-lote, e uma lista meio aproveitavel engana mais
+        # do que nenhuma.
+        ids = _ids_numericos(imagens)
+        if ids is None:
+            sys.stderr.write("Aviso: ha ids de imagem nao numericos; 'ids' e 'conferencia' "
+                             "omitidos do JSON (o download-lote so aceita fileId numerico)\n")
+        else:
+            saida["ids"] = ids
+            saida["conferencia"] = conferencia_ids(ids)
+        print(json.dumps(saida, ensure_ascii=False, indent=2))
         return
 
     if not imagens:

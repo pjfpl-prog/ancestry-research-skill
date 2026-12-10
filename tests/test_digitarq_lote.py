@@ -369,3 +369,41 @@ def test_p14_relogio_passa_do_teto_a_meio_do_corpo(tmp_path):
 def test_p14_teto_padrao_e_o_declarado():
     assert digitarq.IMAGEM_TETO_BYTES == 64 * 1024 * 1024
     assert digitarq.IMAGEM_TETO_SEGUNDOS == 120.0
+
+
+# --------------------------------------------------------------------------- #
+# P12: images --json com ids e conferencia
+# --------------------------------------------------------------------------- #
+def test_p12_fnv_vetores_de_referencia():
+    # Valores publicados do FNV-1a de 32 bits para "a" e "foobar"; o terceiro e o
+    # vetor que o maestro JS e o Python tambem conferem.
+    assert digitarq.conferencia_ids(["a"]) == "fnv1a32:e40c292c"
+    assert digitarq.conferencia_ids(["foobar"]) == "fnv1a32:bf9cf968"
+    assert digitarq.conferencia_ids(["101", "102", "103"]) == "fnv1a32:1ac63334"
+
+
+def _imagens_falsas(ids):
+    def fake(session, url, params=None, delay=0):
+        return {"fromIndex": 0, "total": len(ids),
+                "results": [{"id": i, "name": "m%s.jpg" % i} for i in ids]}
+    return fake
+
+
+def test_p12_images_json_traz_ids_e_conferencia(monkeypatch, capsys):
+    import json
+    monkeypatch.setattr(digitarq, "_get_json", _imagens_falsas([101, "102", 103]))
+    assert digitarq.main(["images", "guid", "--json", "--delay", "0"]) == 0
+    saida = json.loads(capsys.readouterr().out)
+    assert saida["ids"] == ["101", "102", "103"]
+    assert saida["conferencia"] == "fnv1a32:1ac63334"
+
+
+def test_p12_id_nao_numerico_omite_as_chaves_e_avisa(monkeypatch, capsys):
+    import json
+    monkeypatch.setattr(digitarq, "_get_json", _imagens_falsas([101, "x7", 103]))
+    assert digitarq.main(["images", "guid", "--json", "--delay", "0"]) == 0
+    out = capsys.readouterr()
+    saida = json.loads(out.out)
+    assert "ids" not in saida and "conferencia" not in saida
+    assert len(saida["results"]) == 3
+    assert "nao numericos" in out.err
