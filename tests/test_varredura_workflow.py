@@ -1210,3 +1210,59 @@ def test_c8_python_sem_rede_disco_relogio_nem_sorteio():
                  "subprocess", "socket", "urllib", "requests", "time", "random", "datetime",
                  "os", "sys", "asyncio"}
     assert not nomes & proibidos, nomes & proibidos
+
+
+# --------------------------------------------------------------------------- #
+# Texto: guia 06, SKILL.md, agente leitor e justificativa da pausa
+# --------------------------------------------------------------------------- #
+GUIA = RAIZ / "references" / "06-varredura-multiagente.md"
+AGENTE = RAIZ / "templates" / "leitor_folios.agent.md"
+DIGITARQ = RAIZ / "scripts" / "digitarq.py"
+
+
+def test_guia_06_sem_curl_nem_max_500():
+    """O teste antigo olhava so uma linha; estes padroes nao podem estar em lado nenhum."""
+    texto = GUIA.read_text(encoding="utf-8")
+    assert "curl" not in texto.lower()
+    assert "max=500" not in texto
+
+
+@pytest.mark.parametrize("caminho", [GUIA, DIGITARQ, JS, PY, AGENTE],
+                         ids=lambda p: p.name)
+def test_justificativa_e_nao_sobrecarregar_o_servico(caminho):
+    texto = caminho.read_text(encoding="utf-8").lower()
+    for proibido in ("anti-rob", "evitar detec", "parecer humano", "sleep 1"):
+        assert proibido not in texto, proibido
+
+
+def test_pausa_justificada_por_nao_sobrecarregar():
+    assert "nao sobrecarregar o servico" in DIGITARQ.read_text(encoding="utf-8")
+    guia = " ".join(GUIA.read_text(encoding="utf-8").split())
+    assert "não sobrecarregar o serviço" in guia
+
+
+def test_guia_aponta_o_que_existe():
+    texto = GUIA.read_text(encoding="utf-8")
+    for rel in ("templates/varredura.workflow.js", "templates/varredura_workflow.py",
+                "templates/leitor_folios.agent.md", "scripts/digitarq.py",
+                "scripts/image_tools.py"):
+        assert rel in texto and (RAIZ / rel).is_file(), rel
+    assert "download-lote" in texto and "scan_workflow" not in texto
+    skill = (RAIZ / "SKILL.md").read_text(encoding="utf-8")
+    assert "download-lote" in skill and "120 pedidos" in skill
+
+
+def test_agente_leitor_so_tem_read():
+    texto = AGENTE.read_text(encoding="utf-8")
+    assert texto.startswith("---\n")
+    cabecalho = texto.split("---\n")[1]
+    campos = dict(linha.split(": ", 1) for linha in cabecalho.strip().splitlines())
+    assert campos["name"] == "leitor-folios"
+    assert campos["tools"] == "Read", "sem Bash, sem WebFetch: o leitor nao tem shell nem rede"
+
+
+def test_identidade_honesta_no_digitarq():
+    import sys
+    sys.path.insert(0, str(RAIZ / "scripts"))
+    import digitarq
+    assert digitarq.USER_AGENT == "digitarq-cli/2.0 (+ancestry-research-skill)"
