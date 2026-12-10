@@ -172,17 +172,21 @@ disponíveis. Posição no visualizador não é fólio. Mantenha as correções 
 distinção entre ato original, segunda via e índice; veja
 [correlação e arquivo](09-correlacao-e-arquivo.md).
 
-Exportar GEDCOM é opcional. Só investigue a exportação se servir ao pedido e houver fluxo
-de autenticação compatível com o ambiente. A ferramenta externa `getmyancestors` é uma
-possibilidade histórica a verificar, não um caminho validado por estas rodadas. Não assuma
-interface, acesso ou compatibilidade atuais. Nunca ponha senha em argumentos, comandos,
-URLs ou variáveis/interpolação de shell; use a sessão autorizada ou entrada mascarada
-suportada pelo ambiente. Se não houver exportação segura, continue a pesquisa documental.
+Exportar GEDCOM é opcional. Só faça se servir ao pedido, e só por um caminho autorizado:
+um programa **certificado pelo FamilySearch**, que entra com o login oficial e baixa a árvore
+como o FamilySearch permite. Dois têm edição gratuita que faz isso, conferido nos sites dos
+fabricantes em 09/12/2026: **RootsMagic Essentials** e **Ancestral Quest Basics**, ambos para
+Windows e Mac. Neles você escolhe a pessoa inicial e quantas gerações trazer, e depois exporta
+o GEDCOM pelo próprio programa. Traga as gerações de que a pesquisa precisa, não a árvore
+inteira. Confira o preço e os recursos no site do fabricante antes de instalar: mudam.
 
-Para uma avaliação autorizada de `getmyancestors`, preserve o isolamento de dependências
-em `scripts/requirements-familysearch.txt` e confirme as flags da versão instalada.
-A utilização da própria conta não autoriza recolha automatizada em massa: confira os
-[termos vigentes](https://www.familysearch.org/legal/terms) e o escopo permitido.
+Não use ferramenta que pede a sua senha para entrar no FamilySearch por conta própria e
+baixar a árvore em volume. Os [termos de uso](https://www.familysearch.org/legal/terms)
+(versão de 01/09/2023) proíbem, sem autorização escrita, usar "any software, technology, or
+device to perform a bulk download, to scrape content, or to otherwise harvest" do site, e
+você responde por tudo o que se fizer com a sua senha. Nunca ponha senha em argumentos,
+comandos, URLs ou variáveis/interpolação de shell. Se não houver caminho autorizado,
+continue a pesquisa documental, pessoa por pessoa.
 
 Quando houver GEDCOM pertinente, audite a cópia local com `scripts/gedcom_audit.py`.
 Arquivo exportado não torna as relações da árvore automaticamente comprovadas. Detalhes:
