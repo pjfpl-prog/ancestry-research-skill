@@ -14,7 +14,7 @@ consolidar os achados.
 
 Endpoints do DigitArq usados aqui estão em `01-portugal-torre-do-tombo-digitarq.md`;
 a leitura paleográfica em `03-paleografia.md`; a disciplina de homónimo/confiança em
-`00-metodologia.md`. Esqueleto de código em `templates/scan_workflow.example.js`.
+`00-metodologia.md`. Esqueleto de código em `templates/varredura.workflow.js`.
 
 ---
 
@@ -249,7 +249,7 @@ O esqueleto de orquestração (lotear fileIds, despachar um subagente por lote, 
 consolidar JSON) está em:
 
 ```
-templates/scan_workflow.example.js
+templates/varredura.workflow.js
 ```
 
 É um **exemplo** com placeholders (`{GUID}`, `fileId`, `TERMO`) e funções marcadas como
@@ -271,7 +271,7 @@ consolidar → marcar homónimos) é o que importa.
 | Detetar fólio fora de ordem | comparar `folio` manuscrito + `anoCabecalho` com a posição |
 | Aceitar mesma pessoa | vários eixos batem (naturalidade+filiação+datas+cônjuge), não só nome |
 | Fechar um negativo | registar fólios varridos + anos cobertos + ilegíveis + próxima fonte |
-| Esqueleto de código | `templates/scan_workflow.example.js` |
+| Esqueleto de código | `templates/varredura.workflow.js` |
 
 ## Continuidade e cobertura
 
