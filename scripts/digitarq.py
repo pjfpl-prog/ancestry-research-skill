@@ -61,9 +61,13 @@ identificadores sao fornecidos pelo utilizador na linha de comandos.
 
 import argparse
 import json
+import math
 import os
+import re
 import sys
 import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 import requests
 
@@ -93,8 +97,32 @@ IMAGE_MAGIC = (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"II*\x00", b"MM\x00*",
                b"GIF87a", b"GIF89a", b"BM", b"RIFF")
 
 
+# Teto da espera pedida pelo servidor (Retry-After). Ate aqui respeita-se e tenta-se
+# de novo; acima disto o servidor esta a dizer "volte mais tarde", e quem decide
+# voltar e o utilizador, nao um processo que fica parado horas.
+RETRY_AFTER_TETO = 120.0
+
+# Formatos aceites ANTES de qualquer pedido ou caminho. O fileId vira nome de
+# ficheiro e parametro de URL; o GUID vira segmento de URL. Ate 15 digitos cabe em
+# inteiro seguro do JavaScript (o maestro de varredura trata os ids como texto, mas
+# o limite comum evita divergencia). O formato do GUID foi escrito a partir dos
+# GUIDs vistos no portal; nao ha contrato publicado que o garanta.
+_RE_FILE_ID = re.compile(r"[0-9]{1,15}")
+_RE_GUID = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
+
+
 class DigitarqError(Exception):
     """Falha de rede, de contrato da API ou de conteudo inesperado."""
+
+
+class ServidorPediuEspera(DigitarqError):
+    """O servidor pediu uma espera acima do teto: parar em vez de insistir."""
+
+    def __init__(self, segundos):
+        self.segundos = segundos
+        DigitarqError.__init__(
+            self, "o servidor pediu espera de %d s (acima do teto de %d s); "
+                  "pare e tente mais tarde" % (int(min(segundos, 10 ** 9)), RETRY_AFTER_TETO))
 
 
 # --------------------------------------------------------------------------- #
@@ -120,13 +148,79 @@ def _session():
     return s
 
 
-def _sleep_from_retry_after(resp, fallback):
-    """Respeita Retry-After quando o servidor o envia; senao usa o fallback."""
-    valor = resp.headers.get("Retry-After", "")
+def _segundos(minimo, maximo):
+    """
+    Tipo do argparse para pausas em segundos. `float()` aceita "nan", "inf" e
+    "1e999"; `time.sleep(nan)` rebenta com ValueError depois de ja ter havido
+    pedidos, e `inf` prende o processo para sempre. Recusa-se na linha de comandos.
+    """
+    def segundos(texto):
+        try:
+            valor = float(texto)
+        except (TypeError, ValueError):
+            raise argparse.ArgumentTypeError("%r nao e um numero de segundos" % texto) from None
+        if not math.isfinite(valor) or valor < minimo or valor > maximo:
+            raise argparse.ArgumentTypeError(
+                "%r fora da faixa de %g a %g segundos" % (texto, minimo, maximo))
+        return valor
+    return segundos
+
+
+def _file_id(valor):
+    """
+    fileId so com digitos ASCII (1 a 15). `str.isdigit()` aceitava o "2" sobrescrito
+    e digitos arabes, e um `$` no fim da regex aceitava "123" seguido de quebra de
+    linha; o id vira nome de ficheiro, por isso "../../x" tem de ser barrado antes
+    de qualquer caminho.
+    """
+    if not isinstance(valor, str) or not _RE_FILE_ID.fullmatch(valor):
+        raise DigitarqError("fileId invalido: %r (esperado 1 a 15 digitos)" % (valor,))
+    return valor
+
+
+def _guid(valor):
+    """GUID so com letras, digitos e hifen, sem comecar por hifen (nao vira opcao)."""
+    if not isinstance(valor, str) or not _RE_GUID.fullmatch(valor):
+        raise DigitarqError("GUID invalido: %r" % (valor,))
+    return valor
+
+
+def _espera_retry_after(valor, padrao, agora=None):
+    """
+    Converte o cabecalho Retry-After em segundos de espera.
+
+    Aceita segundos ou data HTTP. A versao anterior fazia `max(float(valor), x)`:
+    "nan" passava (max devolve nan) e `time.sleep(nan)` rebentava; "86400"
+    prendia o processo um dia inteiro. Data sem fuso e tratada como UTC (subtrair
+    data sem fuso de data com fuso lancava TypeError). Ilegivel, negativo, nao
+    finito ou no passado dao `padrao`. Acima do teto lanca ServidorPediuEspera.
+    """
+    if valor is None:
+        return padrao
+    texto = str(valor).strip()
+    if not texto:
+        return padrao
     try:
-        return max(float(valor), fallback)
-    except (TypeError, ValueError):
-        return fallback
+        segundos = float(texto)
+    except ValueError:
+        try:
+            quando = parsedate_to_datetime(texto)
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return padrao
+        if quando is None:
+            return padrao
+        if quando.tzinfo is None:
+            quando = quando.replace(tzinfo=timezone.utc)
+        if agora is None:
+            agora = datetime.now(timezone.utc)
+        segundos = (quando - agora).total_seconds()
+        if segundos <= 0:
+            return padrao
+    if not math.isfinite(segundos) or segundos < 0:
+        return padrao
+    if segundos > RETRY_AFTER_TETO:
+        raise ServidorPediuEspera(segundos)
+    return segundos
 
 
 def _get_json(session, url, params=None, delay=DEFAULT_DELAY):
@@ -147,7 +241,9 @@ def _get_json(session, url, params=None, delay=DEFAULT_DELAY):
             if resp.status_code == 429 or 500 <= resp.status_code < 600:
                 ultimo = "HTTP %s" % resp.status_code
                 if tentativa < MAX_RETRIES:
-                    time.sleep(_sleep_from_retry_after(resp, espera))
+                    # Lanca ServidorPediuEspera se o servidor pedir mais que o teto.
+                    pedida = _espera_retry_after(resp.headers.get("Retry-After"), espera)
+                    time.sleep(max(pedida, espera))
                     espera *= 2
                     continue
             elif not resp.ok:
@@ -390,6 +486,7 @@ def cmd_search(args):
 # Subcomando: details
 # --------------------------------------------------------------------------- #
 def cmd_details(args):
+    _guid(args.guid)
     session = _session()
     data = _get_json(session, DETAILS_URL.format(guid=args.guid))
 
@@ -504,6 +601,7 @@ def list_images(session, guid, limit=None, delay=DEFAULT_DELAY, start=0):
 
 
 def cmd_images(args):
+    _guid(args.guid)
     session = _session()
     imagens, total = list_images(session, args.guid, limit=args.max, delay=args.delay,
                                  start=args.start)
@@ -533,6 +631,7 @@ def cmd_images(args):
 # Subcomando: download
 # --------------------------------------------------------------------------- #
 def cmd_download(args):
+    _file_id(args.file_id)
     session = _session()
     base = THUMB_URL if args.thumb else DISSEMINATION_URL
     out = args.saida or ("thumb_%s.jpg" % args.file_id if args.thumb else "%s.jpg" % args.file_id)
@@ -622,7 +721,7 @@ def build_parser():
                           help="Sentido da ordenacao (ignorado com --sort relevance).")
     p_search.add_argument("--with-images", action="store_true",
                           help="Filtra no SERVIDOR so documentos com imagens (hasImages=true).")
-    p_search.add_argument("--delay", type=float, default=DEFAULT_DELAY,
+    p_search.add_argument("--delay", type=_segundos(0.0, 60.0), default=DEFAULT_DELAY,
                           help="Pausa em segundos entre pedidos (padrao: %.1f)." % DEFAULT_DELAY)
     p_search.add_argument("--json", action="store_true",
                           help="Imprime um objeto JSON unico com total, notas e resultados.")
@@ -639,7 +738,7 @@ def build_parser():
                           help="Indice inicial de base zero (padrao: 0).")
     p_images.add_argument("--max", type=int, default=None,
                           help="Teto de imagens a listar (padrao: todas).")
-    p_images.add_argument("--delay", type=float, default=DEFAULT_DELAY,
+    p_images.add_argument("--delay", type=_segundos(0.0, 60.0), default=DEFAULT_DELAY,
                           help="Pausa em segundos entre pedidos (padrao: %.1f)." % DEFAULT_DELAY)
     p_images.add_argument("--json", action="store_true", help="Imprime o JSON bruto.")
     p_images.set_defaults(func=cmd_images)
