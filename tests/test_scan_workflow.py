@@ -1,4 +1,5 @@
 """Regressao do template: paginacao real, sem rede nem imagens persistidas."""
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -6,6 +7,12 @@ from pathlib import Path
 import pytest
 
 NODE = shutil.which("node")
+# Fora do CI o Node e opcional e o teste salta. No CI (o GitHub define CI=true) a
+# falta de Node e defeito do ambiente: saltar deixaria o template sem teste e o
+# job verde, que foi o que escondeu regressoes antes.
+if NODE is None and os.environ.get("CI", "").lower() == "true":
+    pytest.fail("CI=true e o Node nao esta no PATH: os testes do template nao podem "
+                "saltar no CI", pytrace=False)
 pytestmark = pytest.mark.skipif(NODE is None, reason="Node opcional para validar o template")
 
 

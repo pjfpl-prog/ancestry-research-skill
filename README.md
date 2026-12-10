@@ -63,7 +63,7 @@ públicas complementares e lógica de quebra de muros estão em `references/`.
 
 ## Instalação
 
-Requisitos prévios: **Git** e **Python 3** (3.9+ recomendado).
+Requisitos prévios: **Git** e **Python 3.10+**.
 
 ### 1. Clonar o repositório
 
@@ -103,7 +103,7 @@ pip install -r scripts/requirements.txt
 
 ## Dependências
 
-- **Python 3** (3.9+).
+- **Python 3.10+**.
 - Pacotes Python listados em [`scripts/requirements.txt`](scripts/requirements.txt) — tipicamente:
   - `requests` — chamadas às APIs dos arquivos.
   - `Pillow` (PIL) — recorte, ampliação, *autocontrast* e *threshold* das imagens para leitura.
@@ -111,8 +111,6 @@ pip install -r scripts/requirements.txt
     do FamilySearch para GEDCOM (login do próprio utilizador).
   - `truststore` e `PyMuPDF` — **opcionais**, em `scripts/requirements-hemeroteca.txt`: só para a
     Hemeroteca da BN (o certificado dela não é validado pelo `certifi`; o PyMuPDF lê o PDF).
-    O `truststore` exige **Python 3.10+**; em 3.9 ficam fora só os subcomandos de rede
-    (`edicoes`, `pdf`); `paginas`, `extrair` e `dpi` sobre um PDF já baixado correm.
 
 Instale com `pip install -r scripts/requirements.txt`. As dependências têm **limites de versão**
 (intervalos, não pinos exactos): a skill é copiada para ambientes alheios, e pino exacto gera

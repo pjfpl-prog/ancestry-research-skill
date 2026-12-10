@@ -40,7 +40,8 @@ ruff check scripts tests
 pytest -q
 ```
 
-Os testes não tocam na rede. Há um teste `live`, desligado por omissão, que confere o contrato
+Os testes do maestro de varredura (`templates/`) correm no **Node** (18 ou mais recente); sem
+Node eles saltam na sua máquina, mas no CI (`CI=true`) falham. Os testes não tocam na rede. Há um teste `live`, desligado por omissão, que confere o contrato
 da API do DigitArq contra o servidor real; corra-o à mão antes de mexer no `digitarq.py`:
 
 ```bash
