@@ -196,3 +196,176 @@ def test_p8_get_json_para_com_espera_longa(monkeypatch):
     with pytest.raises(digitarq.ServidorPediuEspera):
         digitarq._get_json(sessao, "u", delay=0.5)
     assert sessao.pedidos == 1 and dormidas == []
+
+
+# --------------------------------------------------------------------------- #
+# Imagens fabricadas e resposta falsa de imagem
+# --------------------------------------------------------------------------- #
+def jpeg_bom(n=4000, semente=0):
+    """JPEG sintetico: assinatura, corpo qualquer, marcador final FF D9."""
+    corpo = bytes((i * 7 + semente) % 251 for i in range(n))
+    return b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + corpo + b"\xff\xd9"
+
+
+def jpeg_truncado_apos_exif():
+    """
+    Comeca bem, traz a miniatura EXIF (que tem o seu proprio FF D9) e corta a meio
+    da imagem principal. A regra antiga ("FF D9 nos ultimos 64 KB") aceitava-o.
+    """
+    miniatura = b"\xff\xd8\xff\xdb" + b"\x11" * 300 + b"\xff\xd9"
+    exif = b"\xff\xe1\x01\x40Exif\x00\x00" + miniatura
+    return b"\xff\xd8" + exif + b"\xff\xdb\x00\x43" + b"\x22" * 2000
+
+
+class RespostaImagem:
+    def __init__(self, status=200, corpo=b"", ctype="image/jpeg", headers=None,
+                 blocos=None, erro_no_bloco=None):
+        self.status_code = status
+        self.ok = 200 <= status < 400
+        self.headers = {"Content-Type": ctype}
+        self.headers.update(headers or {})
+        self._corpo = corpo
+        self._blocos = blocos
+        self._erro = erro_no_bloco
+        self.fechada = False
+
+    def iter_content(self, chunk_size=65536):
+        blocos = self._blocos or [self._corpo[i:i + chunk_size]
+                                  for i in range(0, len(self._corpo), chunk_size)]
+        for n, b in enumerate(blocos):
+            if self._erro is not None and n == self._erro:
+                raise digitarq.requests.exceptions.ChunkedEncodingError("ligacao caiu")
+            yield b
+
+    def close(self):
+        self.fechada = True
+
+
+class SessaoImagens:
+    """Devolve as respostas por ordem e regista cada pedido (fileId)."""
+
+    def __init__(self, respostas):
+        self.respostas = list(respostas)
+        self.pedidos = []
+        self.cabecalhos = []
+
+    def get(self, url, params=None, headers=None, **kwargs):
+        self.pedidos.append(params["fileId"])
+        self.cabecalhos.append(headers or {})
+        r = self.respostas.pop(0)
+        if isinstance(r, BaseException):
+            raise r
+        return r
+
+
+def so_o_destino(pasta, nomes):
+    """Nada de temporario esquecido: a pasta tem exatamente estes ficheiros."""
+    return sorted(p.name for p in Path(pasta).iterdir()) == sorted(nomes)
+
+
+# --------------------------------------------------------------------------- #
+# P4: so HTTP 200 grava
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("status", [204, 206, 302])
+def test_p4_status_diferente_de_200_nao_grava(status, tmp_path, monkeypatch):
+    resp = RespostaImagem(status=status, corpo=jpeg_bom())
+    sessao = SessaoImagens([resp])
+    monkeypatch.setattr(digitarq, "_session", lambda: sessao)
+    destino = tmp_path / "f.jpg"
+    # `resp.ok` aceitava 200 a 399: um 206 com JPEG valido virava ficheiro.
+    assert digitarq.main(["download", "117", str(destino)]) == 1
+    assert sessao.pedidos == ["117"]
+    assert list(tmp_path.iterdir()) == []
+    assert resp.fechada
+
+
+# --------------------------------------------------------------------------- #
+# P5: o que nao e JPEG inteiro nao e publicado
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("caso", ["html", "corpo_html", "clen_maior", "truncado_exif",
+                                  "ligacao_caiu"])
+def test_p5_resposta_invalida_nao_publica(caso, tmp_path):
+    bom = jpeg_bom()
+    resp = {
+        "html": RespostaImagem(corpo=b"<html>manutencao</html>", ctype="text/html"),
+        "corpo_html": RespostaImagem(corpo=b"<html>erro</html>" * 20),
+        "clen_maior": RespostaImagem(corpo=bom[:500], headers={"Content-Length": "1000"}),
+        "truncado_exif": RespostaImagem(corpo=jpeg_truncado_apos_exif()),
+        "ligacao_caiu": RespostaImagem(blocos=[bom[:100], bom[100:]], erro_no_bloco=1),
+    }[caso]
+    destino = str(tmp_path / "117.jpg")
+    with pytest.raises(digitarq.FalhaImagem) as e:
+        digitarq._baixar_imagem(SessaoImagens([resp]), "117", destino, so_jpeg=True)
+    esperado = {"html": "conteudo", "corpo_html": "conteudo", "clen_maior": "truncado",
+                "truncado_exif": "truncado", "ligacao_caiu": "truncado"}[caso]
+    assert e.value.motivo == esperado
+    assert list(tmp_path.iterdir()) == [], "nem destino nem temporario"
+    assert resp.fechada
+
+
+def test_p5_regra_antiga_aceitaria_o_truncado():
+    """Prova que o vetor do EXIF e o caso que a regra antiga deixava passar."""
+    corpo = jpeg_truncado_apos_exif()
+    assert b"\xff\xd9" in corpo[-65536:]
+    assert not digitarq._jpeg_completo(corpo)
+
+
+@pytest.mark.parametrize("caso", ["primeiro_bloco_de_2", "zeros_no_fim", "clen_certo"])
+def test_p5_jpeg_bom_e_publicado(caso, tmp_path):
+    import hashlib
+    bom = jpeg_bom()
+    corpo = bom + b"\x00" * 7 if caso == "zeros_no_fim" else bom
+    resp = {
+        "primeiro_bloco_de_2": RespostaImagem(blocos=[bom[:2], bom[2:10], bom[10:]]),
+        "zeros_no_fim": RespostaImagem(corpo=corpo),
+        "clen_certo": RespostaImagem(corpo=bom, headers={"Content-Length": str(len(bom))}),
+    }[caso]
+    sessao = SessaoImagens([resp])
+    destino = tmp_path / "117.jpg"
+    info = digitarq._baixar_imagem(sessao, "117", str(destino), so_jpeg=True)
+    assert destino.read_bytes() == corpo
+    assert info["sha256"] == hashlib.sha256(corpo).hexdigest()
+    assert info["bytes"] == len(corpo)
+    assert so_o_destino(tmp_path, ["117.jpg"])
+    assert sessao.cabecalhos[0].get("Accept") == "image/*"
+    assert resp.fechada
+
+
+def test_p5_lote_so_aceita_jpeg(tmp_path):
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 100
+    with pytest.raises(digitarq.FalhaImagem) as e:
+        digitarq._baixar_imagem(SessaoImagens([RespostaImagem(corpo=png, ctype="image/png")]),
+                                "117", str(tmp_path / "117.jpg"), so_jpeg=True)
+    assert e.value.motivo == "conteudo"
+    # O download avulso continua a aceitar outros formatos de imagem.
+    digitarq._baixar_imagem(SessaoImagens([RespostaImagem(corpo=png, ctype="image/png")]),
+                            "117", str(tmp_path / "117.png"))
+    assert (tmp_path / "117.png").read_bytes() == png
+
+
+# --------------------------------------------------------------------------- #
+# P14: tetos de bytes e de tempo por imagem
+# --------------------------------------------------------------------------- #
+def test_p14_corpo_acima_do_teto_de_bytes(tmp_path):
+    resp = RespostaImagem(corpo=jpeg_bom(5000))
+    with pytest.raises(digitarq.FalhaImagem) as e:
+        digitarq._baixar_imagem(SessaoImagens([resp]), "117", str(tmp_path / "117.jpg"),
+                                so_jpeg=True, teto_bytes=1000)
+    assert e.value.motivo == "limite"
+    assert list(tmp_path.iterdir()) == [] and resp.fechada
+
+
+def test_p14_relogio_passa_do_teto_a_meio_do_corpo(tmp_path):
+    bom = jpeg_bom()
+    tempos = iter([0.0, 1.0, 60.0, 121.0, 122.0, 123.0])
+    resp = RespostaImagem(blocos=[bom[:100], bom[100:200], bom[200:]])
+    with pytest.raises(digitarq.FalhaImagem) as e:
+        digitarq._baixar_imagem(SessaoImagens([resp]), "117", str(tmp_path / "117.jpg"),
+                                so_jpeg=True, relogio=lambda: next(tempos))
+    assert e.value.motivo == "limite"
+    assert list(tmp_path.iterdir()) == [] and resp.fechada
+
+
+def test_p14_teto_padrao_e_o_declarado():
+    assert digitarq.IMAGEM_TETO_BYTES == 64 * 1024 * 1024
+    assert digitarq.IMAGEM_TETO_SEGUNDOS == 120.0

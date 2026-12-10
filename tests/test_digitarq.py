@@ -218,11 +218,13 @@ def test_nao_sobrescreve_sem_force(monkeypatch, tmp_path):
 
 def test_jpeg_valido_e_gravado(monkeypatch, tmp_path, capsys):
     destino = tmp_path / "folio.jpg"
-    corpo = b"\xff\xd8\xff" + b"\x00" * 1000
+    # O JPEG tem de terminar no marcador FF D9: sem ele o download recusa como truncado.
+    corpo = b"\xff\xd8\xff" + b"\x00" * 1000 + b"\xff\xd9"
     preparar_download(monkeypatch, corpo, "image/jpeg")
     digitarq.cmd_download(Args(saida=str(destino)))
     assert destino.read_bytes() == corpo
-    assert not (tmp_path / "folio.jpg.part").exists(), "temporario tem de sumir"
+    # O temporario agora tem nome unico (.folio.jpg.XXXX.part): conferir a pasta toda.
+    assert [p.name for p in tmp_path.iterdir()] == ["folio.jpg"], "temporario tem de sumir"
 
 
 # --------------------------------------------------------------------------- #

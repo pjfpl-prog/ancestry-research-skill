@@ -60,11 +60,13 @@ identificadores sao fornecidos pelo utilizador na linha de comandos.
 """
 
 import argparse
+import hashlib
 import json
 import math
 import os
 import re
 import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -95,6 +97,14 @@ MAX_RETRIES = 3
 # Assinaturas de ficheiro de imagem (JPEG, PNG, TIFF LE/BE, GIF, BMP, WEBP=RIFF).
 IMAGE_MAGIC = (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"II*\x00", b"MM\x00*",
                b"GIF87a", b"GIF89a", b"BM", b"RIFF")
+JPEG_MAGIC = b"\xff\xd8\xff"
+# Tetos por imagem. Uma pagina de livro em alta resolucao tem poucos MB; 64 MiB ou
+# 120 s ja e resposta anomala (proxy a despejar lixo, ligacao a pingar bytes), e
+# o melhor e cortar e fechar a ligacao em vez de ocupar o servidor.
+IMAGEM_TETO_BYTES = 64 * 1024 * 1024
+IMAGEM_TETO_SEGUNDOS = 120.0
+# Quanto do fim do ficheiro se guarda para conferir o marcador final do JPEG.
+_CAUDA = 65536
 
 
 # Teto da espera pedida pelo servidor (Retry-After). Ate aqui respeita-se e tenta-se
@@ -113,6 +123,24 @@ _RE_GUID = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
 
 class DigitarqError(Exception):
     """Falha de rede, de contrato da API ou de conteudo inesperado."""
+
+
+class FalhaImagem(DigitarqError):
+    """
+    Um pedido de imagem que nao deu ficheiro valido. `motivo` diz o que fazer:
+      rede      timeout ou erro de ligacao: vale nova tentativa
+      truncado  corpo menor que o anunciado ou JPEG sem marcador final: idem
+      status    HTTP diferente de 200 (ver `status` e `retry_after`)
+      conteudo  200 que nao e imagem (ou nao e JPEG, onde so JPEG serve)
+      limite    passou do teto de bytes ou de tempo
+      disco     erro ao gravar na pasta de destino
+    """
+
+    def __init__(self, mensagem, motivo, status=None, retry_after=None):
+        DigitarqError.__init__(self, mensagem)
+        self.motivo = motivo
+        self.status = status
+        self.retry_after = retry_after
 
 
 class ServidorPediuEspera(DigitarqError):
@@ -628,12 +656,141 @@ def cmd_images(args):
 
 
 # --------------------------------------------------------------------------- #
+# Download de uma imagem (usado por `download` e `download-lote`)
+# --------------------------------------------------------------------------- #
+def _fechar(resp):
+    fechar = getattr(resp, "close", None)
+    if fechar is not None:
+        fechar()
+
+
+def _jpeg_completo(cauda):
+    """
+    O JPEG tem de TERMINAR no marcador FF D9 (ignorando zeros e espacos finais).
+    A regra antiga ("FF D9 algures nos ultimos 64 KB") aceitava um ficheiro
+    cortado logo depois da miniatura EXIF, que tem o seu proprio FF D9.
+    """
+    return cauda.rstrip(b"\x00 \t\r\n").endswith(b"\xff\xd9")
+
+
+def _baixar_imagem(session, file_id, destino, thumb=False, so_jpeg=False,
+                   relogio=time.monotonic, antes_de_publicar=None,
+                   teto_bytes=IMAGEM_TETO_BYTES, teto_segundos=IMAGEM_TETO_SEGUNDOS):
+    """
+    Faz UM pedido de imagem e, se tudo conferir, publica-a em `destino`.
+
+    Decide antes de publicar: so HTTP 200 (204, 206 e 3xx passavam em `resp.ok`);
+    Content-Type de HTML ou JSON e recusado; a assinatura e conferida nos primeiros
+    12 bytes acumulados (o primeiro bloco pode ter 2 bytes); Content-Length, quando
+    veio sem Content-Encoding, tem de bater com o recebido; JPEG tem de terminar em
+    FF D9. Grava num temporario de nome unico na mesma pasta e so no fim o move
+    para o destino; `antes_de_publicar(info)` corre entre a validacao e a troca (o
+    lote regista o item ai). A resposta e fechada em todo caminho.
+
+    Devolve {arquivo, bytes, sha256, ctype, clen}. Lanca FalhaImagem.
+    """
+    base = THUMB_URL if thumb else DISSEMINATION_URL
+    inicio = relogio()
+    try:
+        resp = session.get(base, params={"fileId": file_id}, timeout=DEFAULT_TIMEOUT,
+                           stream=True, headers={"Accept": "image/*"})
+    except requests.exceptions.Timeout:
+        raise FalhaImagem("tempo esgotado (timeout) ao baixar fileId=%s" % file_id,
+                          "rede") from None
+    except requests.exceptions.RequestException as exc:
+        raise FalhaImagem("erro de rede ao baixar fileId=%s: %s" % (file_id, exc),
+                          "rede") from None
+
+    temporario = None
+    try:
+        status = getattr(resp, "status_code", None)
+        if status != 200:
+            raise FalhaImagem("HTTP %s ao baixar fileId=%s" % (status, file_id), "status",
+                              status=status, retry_after=resp.headers.get("Retry-After"))
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        clen = resp.headers.get("Content-Length")
+        codificado = bool(resp.headers.get("Content-Encoding"))
+        if "html" in ctype or "json" in ctype:
+            raise FalhaImagem(
+                "a resposta para fileId=%s nao e uma imagem (Content-Type: %s). "
+                "Nada foi gravado; confirme o fileId." % (file_id, ctype or "?"), "conteudo")
+
+        pasta = os.path.dirname(destino) or "."
+        os.makedirs(pasta, exist_ok=True)
+        fd, temporario = tempfile.mkstemp(prefix=".%s." % os.path.basename(destino),
+                                          suffix=".part", dir=pasta)
+        resumo = hashlib.sha256()
+        total = 0
+        cabeca = b""
+        cauda = b""
+        with os.fdopen(fd, "wb") as fh:
+            for pedaco in resp.iter_content(chunk_size=65536):
+                if relogio() - inicio > teto_segundos:
+                    raise FalhaImagem("fileId=%s passou de %d s; download abortado"
+                                      % (file_id, teto_segundos), "limite")
+                if not pedaco:
+                    continue
+                total += len(pedaco)
+                if total > teto_bytes:
+                    raise FalhaImagem("fileId=%s passou de %d bytes; download abortado"
+                                      % (file_id, teto_bytes), "limite")
+                if len(cabeca) < 12:
+                    cabeca = (cabeca + pedaco)[:12]
+                    if len(cabeca) >= 12:
+                        _conferir_assinatura(cabeca, file_id, ctype, so_jpeg)
+                resumo.update(pedaco)
+                cauda = (cauda + pedaco)[-_CAUDA:]
+                fh.write(pedaco)
+        if len(cabeca) < 12:
+            _conferir_assinatura(cabeca, file_id, ctype, so_jpeg)
+        if clen is not None and not codificado:
+            try:
+                esperado = int(clen)
+            except ValueError:
+                esperado = None
+            if esperado is not None and esperado != total:
+                raise FalhaImagem("fileId=%s veio com %d de %d bytes anunciados"
+                                  % (file_id, total, esperado), "truncado")
+        if cabeca.startswith(JPEG_MAGIC) and not _jpeg_completo(cauda):
+            raise FalhaImagem("fileId=%s: JPEG sem o marcador final (FF D9); corpo truncado"
+                              % file_id, "truncado")
+        info = {"arquivo": destino, "bytes": total, "sha256": resumo.hexdigest(),
+                "ctype": ctype, "clen": clen}
+        if antes_de_publicar is not None:
+            antes_de_publicar(info)
+        os.replace(temporario, destino)
+        temporario = None
+        return info
+    except requests.exceptions.RequestException as exc:
+        # Tem de vir antes do OSError: as excecoes do requests herdam de IOError.
+        raise FalhaImagem("ligacao interrompida a meio de fileId=%s: %s" % (file_id, exc),
+                          "truncado") from None
+    except OSError as exc:
+        raise FalhaImagem("erro ao gravar '%s': %s" % (destino, exc), "disco") from None
+    finally:
+        _fechar(resp)
+        if temporario is not None:
+            try:
+                os.remove(temporario)
+            except OSError:
+                pass
+
+
+def _conferir_assinatura(cabeca, file_id, ctype, so_jpeg):
+    aceites = (JPEG_MAGIC,) if so_jpeg else IMAGE_MAGIC
+    if not cabeca.startswith(aceites):
+        raise FalhaImagem(
+            "a resposta para fileId=%s nao e uma imagem%s (Content-Type: %s). "
+            "Nada foi gravado; confirme o fileId."
+            % (file_id, " JPEG" if so_jpeg else "", ctype or "?"), "conteudo")
+
+
+# --------------------------------------------------------------------------- #
 # Subcomando: download
 # --------------------------------------------------------------------------- #
 def cmd_download(args):
     _file_id(args.file_id)
     session = _session()
-    base = THUMB_URL if args.thumb else DISSEMINATION_URL
     out = args.saida or ("thumb_%s.jpg" % args.file_id if args.thumb else "%s.jpg" % args.file_id)
     out = os.path.abspath(out)
 
@@ -641,56 +798,11 @@ def cmd_download(args):
         raise DigitarqError("'%s' ja existe. Use --force para sobrescrever ou indique "
                             "outro nome de saida." % out)
 
-    try:
-        resp = session.get(base, params={"fileId": args.file_id},
-                           timeout=DEFAULT_TIMEOUT, stream=True)
-    except requests.exceptions.Timeout:
-        raise DigitarqError("tempo esgotado (timeout) ao baixar fileId=%s" % args.file_id) from None
-    except requests.exceptions.RequestException as exc:
-        raise DigitarqError("erro de rede ao baixar fileId=%s: %s" % (args.file_id, exc)) from None
-
-    if not resp.ok:
-        raise DigitarqError("HTTP %s ao baixar fileId=%s" % (resp.status_code, args.file_id))
-
     # DECIDIR ANTES DE GRAVAR. A versao anterior avisava no stderr e gravava a
     # pagina de erro como .jpg, saindo com codigo 0; se o destino ja existisse,
-    # destruia o ficheiro bom. Aqui nada e escrito enquanto nao se confirma que
-    # o inicio do corpo tem assinatura de imagem.
-    ctype = (resp.headers.get("Content-Type") or "").lower()
-    chunks = resp.iter_content(chunk_size=65536)
-    primeiro = b""
-    for pedaco in chunks:
-        if pedaco:
-            primeiro = pedaco
-            break
-
-    if "html" in ctype or "json" in ctype or not primeiro.startswith(IMAGE_MAGIC):
-        raise DigitarqError(
-            "a resposta para fileId=%s nao e uma imagem (Content-Type: %s). "
-            "Nada foi gravado; confirme o fileId." % (args.file_id, ctype or "?"))
-
-    # Grava em ficheiro temporario e so no fim substitui o destino: um download
-    # interrompido nao deixa .jpg truncado no lugar de um bom.
-    parcial = out + ".part"
-    total = 0
-    try:
-        os.makedirs(os.path.dirname(parcial) or ".", exist_ok=True)
-        with open(parcial, "wb") as fh:
-            fh.write(primeiro)
-            total += len(primeiro)
-            for pedaco in chunks:
-                if pedaco:
-                    fh.write(pedaco)
-                    total += len(pedaco)
-        os.replace(parcial, out)
-    except OSError as exc:
-        try:
-            os.remove(parcial)
-        except OSError:
-            pass
-        raise DigitarqError("erro ao gravar '%s': %s" % (out, exc)) from None
-
-    print("Gravado: %s (%d bytes)" % (out, total))
+    # destruia o ficheiro bom. _baixar_imagem so publica depois de conferir.
+    info = _baixar_imagem(session, args.file_id, out, thumb=args.thumb)
+    print("Gravado: %s (%d bytes)" % (out, info["bytes"]))
 
 
 # --------------------------------------------------------------------------- #
