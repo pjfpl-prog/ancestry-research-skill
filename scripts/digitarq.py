@@ -28,6 +28,16 @@ subcomandos:
            Ex.:  python digitarq.py download {fileId}
                  python digitarq.py download {fileId} folio_007.jpg
 
+  download-lote  Baixa um lote de imagens (ate 50), UMA DE CADA VEZ, com pausa
+           sorteada de 1 a 6 s antes de cada pedido e orcamento de pedidos
+           (padrao 120, contando retentativas). Reaproveita o que o registo da
+           pasta confere e imprime um unico JSON. E o caminho de download da
+           varredura multiagente (references/06).
+           Ex.:  python digitarq.py download-lote --pasta DIR {fileId} {fileId}
+           Saida: 0 tudo ok/cache; 1 erro; 2 argumentos; 10 houve falhas;
+                  11 parou no orcamento; 12 parou por sinal do servidor;
+                  130 interrompido.
+
 Notas sobre codigos de referencia de paroquias:
   PT/TT/PRQ/<cod-paroquia>/<serie>/<livro>
   serie 001 = baptismos, 002 = casamentos, 003 = obitos, 004 = mistos.
@@ -64,6 +74,7 @@ import hashlib
 import json
 import math
 import os
+import random
 import re
 import sys
 import tempfile
@@ -845,6 +856,331 @@ def cmd_download(args):
 
 
 # --------------------------------------------------------------------------- #
+# Download em lote (download-lote): o unico caminho de download da varredura
+# --------------------------------------------------------------------------- #
+# Codigos de saida do download-lote. 2 fica reservado ao argparse.
+SAIDA_OK = 0
+SAIDA_ERRO = 1
+SAIDA_COM_FALHAS = 10
+SAIDA_ORCAMENTO = 11
+SAIDA_SERVIDOR = 12
+SAIDA_INTERROMPIDO = 130
+
+LOTE_MAX_IDS = 50
+ORCAMENTO_PADRAO = 120
+REGISTO = ".digitarq-lote.json"
+REGISTO_VERSAO = 1
+# Pausa sorteada antes de CADA pedido de imagem, inclusive o primeiro. Existe para
+# nao sobrecarregar o servico publico: um pedido de cada vez, com folga entre eles.
+# Depois de o servidor pedir calma (429, ou 503 com Retry-After) a faixa dobra,
+# uma vez so, ate ao fim do processo.
+PAUSA_LOTE = (1.0, 6.0)
+PAUSA_LOTE_APOS_SINAL = (2.0, 12.0)
+# Espera quando o 429/503 nao diz quanto esperar.
+ESPERA_SINAL_PADRAO = 30.0
+# Tentativas por imagem e esperas extra entre elas (alem da pausa sorteada).
+TENTATIVAS_IMAGEM = 3
+ESPERA_RETENTATIVA = (2.0, 4.0)
+# Pedidos seguidos sem imagem valida que fazem parar: um servidor em pane recebe
+# no maximo isto por processo.
+FALHAS_SEGUIDAS_MAX = 3
+# Esperas entre tentativas de gravar o registo quando o Windows o tem preso
+# (antivirus, indexador, sincronizacao).
+ESPERAS_REGISTO = (0.05, 0.15, 0.4)
+EVENTOS_MAX = 500
+
+
+def _orcamento(texto):
+    """Tipo do argparse para --orcamento: inteiro >= 1 (0, negativo e texto saem 2)."""
+    if not (isinstance(texto, str) and texto.isascii() and texto.isdigit()) or int(texto) < 1:
+        raise argparse.ArgumentTypeError("%r nao e um inteiro >= 1" % texto)
+    return int(texto)
+
+
+def _agora_utc():
+    return datetime.now(timezone.utc)
+
+
+def _carimbo(quando):
+    return quando.isoformat(timespec="milliseconds")
+
+
+def _sha256_ficheiro(caminho):
+    h = hashlib.sha256()
+    with open(caminho, "rb") as fh:
+        for bloco in iter(lambda: fh.read(1 << 20), b""):
+            h.update(bloco)
+    return h.hexdigest()
+
+
+def _ler_registo(pasta, tipo):
+    """
+    Le o registo da pasta. Pasta sem registo comeca vazia. Registo ilegivel ou de
+    outro tipo (miniatura x alta) e erro antes de qualquer pedido: misturar os dois
+    numa pasta faria o cache servir miniatura como pagina em alta resolucao.
+    """
+    caminho = os.path.join(pasta, REGISTO)
+    if not os.path.exists(caminho):
+        return {"versao": REGISTO_VERSAO, "tipo": tipo, "itens": {}, "eventos": []}
+    try:
+        with open(caminho, encoding="utf-8") as fh:
+            dados = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise DigitarqError("registo '%s' ilegivel (%s); mova-o ou use outra pasta"
+                            % (caminho, exc)) from None
+    if (not isinstance(dados, dict) or dados.get("versao") != REGISTO_VERSAO
+            or not isinstance(dados.get("itens"), dict)
+            or not isinstance(dados.get("eventos"), list)):
+        raise DigitarqError("registo '%s' fora do formato esperado; mova-o ou use outra pasta"
+                            % caminho)
+    if dados.get("tipo") != tipo:
+        raise DigitarqError("a pasta '%s' tem registo de %s e este pedido e de %s; "
+                            "use outra pasta" % (pasta, dados.get("tipo"), tipo))
+    return dados
+
+
+def _gravar_registo(pasta, registo, dormir):
+    """
+    Escrita atomica: temporario na mesma pasta e os.replace. No Windows o replace
+    falha com PermissionError se outro processo tiver o ficheiro aberto; tenta-se
+    de novo depois de 50, 150 e 400 ms. Se nunca conseguir, o registo anterior
+    fica intacto (o replace e tudo ou nada) e a execucao para.
+    """
+    caminho = os.path.join(pasta, REGISTO)
+    registo["eventos"] = registo["eventos"][-EVENTOS_MAX:]
+    fd, temporario = tempfile.mkstemp(prefix=".digitarq-lote.", suffix=".tmp", dir=pasta)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(registo, fh, ensure_ascii=True, indent=1, sort_keys=True)
+        esperas = list(ESPERAS_REGISTO)
+        while True:
+            try:
+                os.replace(temporario, caminho)
+                temporario = None
+                return
+            except PermissionError:
+                if not esperas:
+                    raise DigitarqError("nao foi possivel gravar o registo '%s' (ficheiro "
+                                        "preso por outro processo)" % caminho) from None
+                dormir(esperas.pop(0))
+    finally:
+        if temporario is not None:
+            try:
+                os.remove(temporario)
+            except OSError:
+                pass
+
+
+def _estado_cache(pasta, file_id, registo):
+    """
+    'cache' se o ficheiro existe e confere com o registo; 'baixar' se nao existe;
+    'alheio' se existe sem registo ou alterado. Arquivo alheio nunca e adotado nem
+    sobrescrito: uma miniatura com o mesmo nome passaria por pagina boa.
+    """
+    nome = "%s.jpg" % file_id
+    caminho = os.path.join(pasta, nome)
+    if not os.path.exists(caminho):
+        return "baixar"
+    item = registo["itens"].get(file_id)
+    if not isinstance(item, dict) or item.get("arquivo") != nome:
+        return "alheio"
+    try:
+        if os.path.getsize(caminho) != item.get("bytes"):
+            return "alheio"
+        if _sha256_ficheiro(caminho) != item.get("sha256"):
+            return "alheio"
+    except OSError:
+        return "alheio"
+    return "cache"
+
+
+def baixar_lote(session, ids, pasta, orcamento=ORCAMENTO_PADRAO, thumb=False,
+                dormir=None, sortear=None, agora=None):
+    """
+    Baixa um lote de imagens JPEG, uma de cada vez, para `pasta`.
+
+    Conta PEDIDOS de imagem enviados (com retentativas) contra `orcamento` e para
+    ao chegar nele. Para tambem quando o servidor pede: 403, Retry-After acima de
+    120 s, ou 3 pedidos seguidos sem imagem valida. Nunca lanca: devolve sempre o
+    resultado, com `codigo` (0, 1, 10, 11, 12 ou 130) e um item por id na ordem
+    pedida, cada um em ok, cache, falhou ou pendente.
+    """
+    # Resolvidos na chamada (e nao na definicao) para os testes poderem trocar
+    # time.sleep e random.uniform tambem quando o lote corre pela linha de comandos.
+    dormir = dormir or time.sleep
+    sortear = sortear or random.uniform
+    agora = agora or _agora_utc
+    tipo = "miniatura" if thumb else "alta"
+    resultado = {"versao": REGISTO_VERSAO, "tipo": tipo, "orcamento": orcamento,
+                 "pedidos": 0, "parada": None, "sinalServidor": None, "erro": None,
+                 "itens": [], "codigo": SAIDA_OK}
+    itens = []
+    registo = None
+    try:
+        if not isinstance(ids, (list, tuple)) or not ids:
+            raise DigitarqError("download-lote precisa de pelo menos um fileId")
+        if len(ids) > LOTE_MAX_IDS:
+            raise DigitarqError("download-lote aceita ate %d fileIds por execucao (veio %d)"
+                                % (LOTE_MAX_IDS, len(ids)))
+        for file_id in ids:
+            _file_id(file_id)
+        if len(set(ids)) != len(ids):
+            raise DigitarqError("fileId repetido no lote")
+        if (isinstance(orcamento, bool) or not isinstance(orcamento, int)
+                or orcamento < 1):
+            raise DigitarqError("orcamento tem de ser inteiro >= 1")
+        pasta = os.path.abspath(pasta)
+        os.makedirs(pasta, exist_ok=True)
+        registo = _ler_registo(pasta, tipo)
+        resultado["pasta"] = pasta
+        itens = [{"id": i, "estado": "pendente", "arquivo": None, "tentativas": 0,
+                  "erro": None} for i in ids]
+        resultado["itens"] = itens
+        _executar_lote(session, itens, pasta, orcamento, thumb, registo, resultado,
+                       dormir, sortear, agora)
+    except DigitarqError as exc:
+        resultado["erro"] = str(exc)
+        resultado["parada"] = "erro"
+        resultado["codigo"] = SAIDA_ERRO
+        return resultado
+    except KeyboardInterrupt:
+        resultado["parada"] = "interrompido"
+        resultado["codigo"] = SAIDA_INTERROMPIDO
+        if registo is not None:
+            try:
+                _gravar_registo(pasta, registo, dormir)
+            except DigitarqError:
+                pass
+        return resultado
+
+    if resultado["parada"] == "servidor":
+        resultado["codigo"] = SAIDA_SERVIDOR
+    elif resultado["parada"] == "orcamento":
+        resultado["codigo"] = SAIDA_ORCAMENTO
+    elif any(i["estado"] == "falhou" for i in itens):
+        resultado["codigo"] = SAIDA_COM_FALHAS
+    return resultado
+
+
+def _executar_lote(session, itens, pasta, orcamento, thumb, registo, resultado,
+                   dormir, sortear, agora):
+    faixa = PAUSA_LOTE
+    falhas_seguidas = 0
+
+    def evento(file_id, tentativa, falha):
+        registo["eventos"].append({
+            "quando": _carimbo(agora()), "id": file_id, "tentativa": tentativa,
+            "motivo": falha.motivo, "status": falha.status,
+            "retryAfter": falha.retry_after, "mensagem": str(falha)})
+
+    def parar(motivo, sinal=None):
+        resultado["parada"] = motivo
+        if sinal is not None:
+            resultado["sinalServidor"] = sinal
+
+    for item in itens:
+        if resultado["parada"]:
+            break
+        file_id = item["id"]
+        nome = "%s.jpg" % file_id
+        estado = _estado_cache(pasta, file_id, registo)
+        if estado == "cache":
+            item["estado"], item["arquivo"] = "cache", nome
+            continue
+        if estado == "alheio":
+            item["estado"] = "falhou"
+            item["erro"] = ("arquivo sem registo ou alterado; mova-o ou use outra pasta")
+            continue
+
+        while not resultado["parada"]:
+            if resultado["pedidos"] >= orcamento:
+                parar("orcamento")
+                break
+            # Antes de CADA pedido, para nao sobrecarregar o servico.
+            dormir(sortear(*faixa))
+            resultado["pedidos"] += 1
+            item["tentativas"] += 1
+            inicio = agora()
+
+            def registar(info, item=item, inicio=inicio, nome=nome):
+                # O item entra no registo ANTES de o temporario virar o ficheiro
+                # final: um ficheiro publicado tem sempre registo que o confira.
+                registo["itens"][item["id"]] = {
+                    "arquivo": nome, "bytes": info["bytes"], "sha256": info["sha256"],
+                    "ctype": info["ctype"], "clen": info["clen"],
+                    "tentativas": item["tentativas"], "inicio": _carimbo(inicio),
+                    "fim": _carimbo(agora())}
+                _gravar_registo(pasta, registo, dormir)
+
+            try:
+                _baixar_imagem(session, file_id, os.path.join(pasta, nome), thumb=thumb,
+                               so_jpeg=True, antes_de_publicar=registar)
+            except FalhaImagem as falha:
+                evento(file_id, item["tentativas"], falha)
+                item["erro"] = str(falha)
+                falhas_seguidas += 1
+                if falha.motivo == "status" and falha.status == 403:
+                    item["estado"] = "falhou"
+                    parar("servidor", "403")
+                    break
+                sinal = falha.motivo == "status" and (
+                    falha.status == 429 or (falha.status == 503 and falha.retry_after))
+                if sinal:
+                    resultado["sinalServidor"] = str(falha.status)
+                    try:
+                        espera = _espera_retry_after(falha.retry_after, ESPERA_SINAL_PADRAO,
+                                                     agora=agora())
+                    except ServidorPediuEspera as longa:
+                        item["erro"] = str(longa)
+                        parar("servidor", str(falha.status))
+                        break
+                if falhas_seguidas >= FALHAS_SEGUIDAS_MAX:
+                    item["estado"] = "falhou"
+                    parar("servidor", resultado["sinalServidor"] or "falhas_seguidas")
+                    break
+                transitoria = sinal or falha.motivo in ("rede", "truncado") or (
+                    falha.motivo == "status" and isinstance(falha.status, int)
+                    and 500 <= falha.status < 600)
+                if not transitoria or item["tentativas"] >= TENTATIVAS_IMAGEM:
+                    item["estado"] = "falhou"
+                    break
+                if sinal:
+                    dormir(espera)
+                    faixa = PAUSA_LOTE_APOS_SINAL
+                else:
+                    dormir(ESPERA_RETENTATIVA[min(item["tentativas"],
+                                                  len(ESPERA_RETENTATIVA)) - 1])
+                continue
+            item["estado"], item["arquivo"], item["erro"] = "ok", nome, None
+            falhas_seguidas = 0
+            break
+
+    for item in itens:
+        if item["estado"] == "pendente" and not resultado["parada"]:
+            item["estado"] = "falhou"
+    _gravar_registo(pasta, registo, dormir)
+
+
+def cmd_download_lote(args):
+    resultado = baixar_lote(_session(), args.ids, args.pasta, orcamento=args.orcamento,
+                            thumb=args.thumb)
+    # Um unico JSON no stdout em qualquer desfecho: e o que o baixador devolve ao
+    # maestro. O resumo humano vai para o stderr.
+    print(json.dumps(resultado, ensure_ascii=False, indent=1))
+    contagem = {}
+    for item in resultado["itens"]:
+        contagem[item["estado"]] = contagem.get(item["estado"], 0) + 1
+    sys.stderr.write("download-lote: %d ok, %d cache, %d falhou, %d pendente; %d pedidos de %d;"
+                     " parada: %s%s\n"
+                     % (contagem.get("ok", 0), contagem.get("cache", 0),
+                        contagem.get("falhou", 0), contagem.get("pendente", 0),
+                        resultado["pedidos"], resultado["orcamento"],
+                        resultado["parada"] or "nenhuma",
+                        "; erro: %s" % resultado["erro"] if resultado["erro"] else ""))
+    return resultado["codigo"]
+
+
+# --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
 def build_parser():
@@ -904,6 +1240,21 @@ def build_parser():
                             help="Sobrescreve o ficheiro de saida se ja existir.")
     p_download.set_defaults(func=cmd_download)
 
+    p_lote = sub.add_parser(
+        "download-lote",
+        help="Baixa um lote de imagens JPEG, uma de cada vez, com pausa sorteada e orcamento.")
+    p_lote.add_argument("--pasta", required=True,
+                        help="Pasta de destino (fora de pastas sincronizadas, como o OneDrive).")
+    p_lote.add_argument("--orcamento", type=_orcamento, default=ORCAMENTO_PADRAO,
+                        help="Teto de PEDIDOS de imagem, contando retentativas (padrao: %d). "
+                             "Ao chegar nele o comando para e sai com %d."
+                             % (ORCAMENTO_PADRAO, SAIDA_ORCAMENTO))
+    p_lote.add_argument("--thumb", action="store_true",
+                        help="Baixa miniaturas em vez da alta resolucao (pasta propria).")
+    p_lote.add_argument("ids", nargs="+", metavar="ID",
+                        help="fileIds (ate %d), cada um de 1 a 15 digitos." % LOTE_MAX_IDS)
+    p_lote.set_defaults(func=cmd_download_lote)
+
     return parser
 
 
@@ -912,14 +1263,15 @@ def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        args.func(args)
+        codigo = args.func(args)
     except DigitarqError as exc:
         sys.stderr.write("Erro: %s\n" % exc)
         return 1
     except KeyboardInterrupt:
         sys.stderr.write("\nInterrompido pelo utilizador.\n")
         return 130
-    return 0
+    # download-lote devolve o seu codigo (10, 11, 12...); os outros devolvem None.
+    return codigo if isinstance(codigo, int) else 0
 
 
 if __name__ == "__main__":

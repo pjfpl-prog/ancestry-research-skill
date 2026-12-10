@@ -407,3 +407,346 @@ def test_p12_id_nao_numerico_omite_as_chaves_e_avisa(monkeypatch, capsys):
     assert "ids" not in saida and "conferencia" not in saida
     assert len(saida["results"]) == 3
     assert "nao numericos" in out.err
+
+
+# --------------------------------------------------------------------------- #
+# download-lote: ferramentas dos testes
+# --------------------------------------------------------------------------- #
+class SessaoLote:
+    """Sessao falsa do lote: `roteiro(file_id, n)` da a resposta do n-esimo pedido."""
+
+    def __init__(self, roteiro):
+        self.roteiro = roteiro
+        self.pedidos = []
+
+    def get(self, url, params=None, headers=None, **kwargs):
+        self.pedidos.append(params["fileId"])
+        r = self.roteiro(params["fileId"], len(self.pedidos))
+        if isinstance(r, BaseException):
+            raise r
+        return r
+
+
+def sempre_bom(file_id, n):
+    return RespostaImagem(corpo=jpeg_bom(semente=int(file_id) % 200))
+
+
+def rodar_lote(pasta, ids, roteiro=sempre_bom, orcamento=120, agora=None, thumb=False):
+    sessao = SessaoLote(roteiro)
+    sorteios, dormidas = [], []
+    valores = iter([1.5, 2.5, 3.5, 4.5, 5.5] * 40)
+
+    def sortear(a, b):
+        sorteios.append((a, b))
+        return next(valores)
+    res = digitarq.baixar_lote(sessao, ids, str(pasta), orcamento=orcamento, thumb=thumb,
+                               dormir=dormidas.append, sortear=sortear,
+                               agora=agora or (lambda: AGORA))
+    return res, sessao, sorteios, dormidas
+
+
+def estados(res):
+    return [i["estado"] for i in res["itens"]]
+
+
+def sem_temporarios(pasta):
+    return [p.name for p in Path(pasta).iterdir()
+            if p.name.endswith(".part") or p.name.endswith(".tmp")] == []
+
+
+# --------------------------------------------------------------------------- #
+# P1 e P3 no download-lote
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("file_id", IDS_INVALIDOS)
+def test_p1_download_lote_recusa_file_id_invalido(file_id, sem_rede, tmp_path, monkeypatch,
+                                                  capsys):
+    import json
+    monkeypatch.chdir(tmp_path)
+    antes = arvore(tmp_path)
+    codigo = digitarq.main(["download-lote", "--pasta", str(tmp_path / "lote"), "--", "101",
+                            file_id])
+    assert codigo == 1
+    # Nenhum pedido (a sessao falsa rebentaria) e a pasta do lote nem e criada.
+    assert all(s.pedidos == [] for s in sem_rede)
+    assert arvore(tmp_path) == antes
+    assert json.loads(capsys.readouterr().out)["pedidos"] == 0
+
+
+@pytest.mark.parametrize("valor", ["0", "-1", "abc", "1.5", "nan"])
+def test_p3_orcamento_invalido_e_erro_de_argparse(valor, sem_rede, tmp_path):
+    with pytest.raises(SystemExit) as e:
+        digitarq.main(["download-lote", "--pasta", str(tmp_path), "--orcamento", valor, "1"])
+    assert e.value.code == 2
+    assert all(s.pedidos == [] for s in sem_rede)
+
+
+# --------------------------------------------------------------------------- #
+# P6: pausa sorteada antes de cada pedido; cache nao pede nem pausa
+# --------------------------------------------------------------------------- #
+def test_p6_pausa_sorteada_antes_de_cada_pedido(tmp_path):
+    ids = ["101", "102", "103", "104", "105"]
+    res, sessao, sorteios, dormidas = rodar_lote(tmp_path, ids)
+    assert res["codigo"] == 0 and estados(res) == ["ok"] * 5
+    assert sessao.pedidos == ids and res["pedidos"] == 5
+    assert sorteios == [(1.0, 6.0)] * 5
+    # dormir recebe exatamente os valores sorteados, um por pedido, e nada mais.
+    assert dormidas == [1.5, 2.5, 3.5, 4.5, 5.5]
+    for i in ids:
+        assert (tmp_path / ("%s.jpg" % i)).read_bytes() == jpeg_bom(semente=int(i) % 200)
+    assert sem_temporarios(tmp_path)
+
+    res, sessao, sorteios, dormidas = rodar_lote(tmp_path, ids)
+    assert estados(res) == ["cache"] * 5 and res["codigo"] == 0
+    assert sessao.pedidos == [] and sorteios == [] and dormidas == []
+
+
+# --------------------------------------------------------------------------- #
+# P7: o orcamento conta retentativas
+# --------------------------------------------------------------------------- #
+def test_p7_orcamento_conta_retentativas(tmp_path):
+    def roteiro(file_id, n):
+        return RespostaImagem(status=503) if n <= 2 else sempre_bom(file_id, n)
+    res, sessao, sorteios, dormidas = rodar_lote(
+        tmp_path, ["101", "102", "103", "104", "105"], roteiro, orcamento=4)
+    assert len(sessao.pedidos) == 4 and res["pedidos"] == 4
+    assert sessao.pedidos == ["101", "101", "101", "102"]
+    assert estados(res) == ["ok", "ok", "pendente", "pendente", "pendente"]
+    assert res["parada"] == "orcamento" and res["codigo"] == digitarq.SAIDA_ORCAMENTO
+    # 503 sem Retry-After: retentativa com 2 s e 4 s a mais, alem da pausa sorteada.
+    assert dormidas == [1.5, 2.0, 2.5, 4.0, 3.5, 4.5]
+    assert res["sinalServidor"] is None
+
+
+# --------------------------------------------------------------------------- #
+# P8: Retry-After dentro do lote
+# --------------------------------------------------------------------------- #
+def _429_depois_bom(cabecalho):
+    def roteiro(file_id, n):
+        if n == 1:
+            hdr = {} if cabecalho is None else {"Retry-After": cabecalho}
+            return RespostaImagem(status=429, headers=hdr)
+        return sempre_bom(file_id, n)
+    return roteiro
+
+
+@pytest.mark.parametrize("cabecalho, espera", [
+    ("5", 5.0),
+    ("Wed, 21 Oct 2026 07:28:30 GMT", 30.0),
+    ("Wed, 21 Oct 2026 07:28:30", 30.0),   # sem fuso: UTC, sem TypeError
+    ("nan", 30.0), ("inf", 30.0), ("-3", 30.0), ("abc", 30.0), ("", 30.0), (None, 30.0),
+    ("Wed, 21 Oct 2026 07:00:00 GMT", 30.0),  # no passado
+])
+def test_p8_429_espera_e_tenta_de_novo(cabecalho, espera, tmp_path):
+    res, sessao, sorteios, dormidas = rodar_lote(tmp_path, ["101", "102"],
+                                                 _429_depois_bom(cabecalho))
+    assert estados(res) == ["ok", "ok"] and res["codigo"] == 0
+    assert sessao.pedidos == ["101", "101", "102"]
+    assert res["sinalServidor"] == "429"
+    assert dormidas[1] == pytest.approx(espera)
+    assert all(math.isfinite(d) and 0 <= d <= digitarq.RETRY_AFTER_TETO for d in dormidas)
+    # Depois do 429 a pausa passa a 2 a 12 s, e nao dobra outra vez.
+    assert sorteios == [(1.0, 6.0), (2.0, 12.0), (2.0, 12.0)]
+
+
+@pytest.mark.parametrize("cabecalho", ["86400", "Fri, 01 Jan 2099 00:00:00 GMT"])
+def test_p8_espera_longa_para_o_lote(cabecalho, tmp_path):
+    import json
+    res, sessao, _, dormidas = rodar_lote(tmp_path, ["101", "102", "103"],
+                                          _429_depois_bom(cabecalho))
+    assert res["codigo"] == digitarq.SAIDA_SERVIDOR and res["parada"] == "servidor"
+    assert sessao.pedidos == ["101"], "zero pedidos depois do pedido de espera longa"
+    assert estados(res) == ["pendente"] * 3
+    assert "o servidor pediu espera de" in res["itens"][0]["erro"]
+    assert all(d <= digitarq.RETRY_AFTER_TETO for d in dormidas)
+    registo = json.loads((tmp_path / digitarq.REGISTO).read_text(encoding="utf-8"))
+    assert registo["eventos"][-1]["status"] == 429
+    assert registo["eventos"][-1]["retryAfter"] == cabecalho
+
+
+# --------------------------------------------------------------------------- #
+# P9: servidor em pane, 403, 404 isolado
+# --------------------------------------------------------------------------- #
+def test_p9_servidor_sempre_503_recebe_3_pedidos(tmp_path):
+    res, sessao, _, _ = rodar_lote(tmp_path, ["101", "102", "103"],
+                                   lambda f, n: RespostaImagem(status=503))
+    assert len(sessao.pedidos) == 3
+    assert res["codigo"] == digitarq.SAIDA_SERVIDOR and res["parada"] == "servidor"
+    assert estados(res) == ["falhou", "pendente", "pendente"]
+
+
+def test_p9_403_para_no_primeiro_pedido(tmp_path):
+    res, sessao, _, _ = rodar_lote(tmp_path, ["101", "102"],
+                                   lambda f, n: RespostaImagem(status=403))
+    assert sessao.pedidos == ["101"]
+    assert res["codigo"] == digitarq.SAIDA_SERVIDOR and res["sinalServidor"] == "403"
+
+
+def test_p9_404_no_meio_nao_para_o_lote(tmp_path):
+    def roteiro(file_id, n):
+        return RespostaImagem(status=404) if file_id == "102" else sempre_bom(file_id, n)
+    res, sessao, _, _ = rodar_lote(tmp_path, ["101", "102", "103"], roteiro)
+    assert sessao.pedidos == ["101", "102", "103"], "404 nao tem nova tentativa"
+    assert estados(res) == ["ok", "falhou", "ok"]
+    assert res["codigo"] == digitarq.SAIDA_COM_FALHAS and res["parada"] is None
+
+
+def test_p9_200_que_nao_e_jpeg_falha_sem_nova_tentativa(tmp_path):
+    def roteiro(file_id, n):
+        if file_id == "102":
+            return RespostaImagem(corpo=b"\x89PNG\r\n\x1a\n" + b"\x00" * 50, ctype="image/png")
+        return sempre_bom(file_id, n)
+    res, sessao, _, _ = rodar_lote(tmp_path, ["101", "102", "103"], roteiro)
+    assert sessao.pedidos == ["101", "102", "103"]
+    assert estados(res) == ["ok", "falhou", "ok"] and res["codigo"] == 10
+
+
+def test_p9_ligacao_que_cai_tenta_ate_3_vezes(tmp_path):
+    def roteiro(file_id, n):
+        if file_id == "101" and n <= 2:
+            return digitarq.requests.exceptions.ConnectionError("caiu")
+        return sempre_bom(file_id, n)
+    res, sessao, _, dormidas = rodar_lote(tmp_path, ["101", "102"], roteiro)
+    assert sessao.pedidos == ["101", "101", "101", "102"]
+    assert estados(res) == ["ok", "ok"] and res["codigo"] == 0
+    assert 2.0 in dormidas and 4.0 in dormidas
+
+
+# --------------------------------------------------------------------------- #
+# P10: cache so pelo registo; nada alheio e adotado
+# --------------------------------------------------------------------------- #
+def test_p10_arquivo_registado_alterado_nao_e_cache(tmp_path):
+    rodar_lote(tmp_path, ["101", "102"])
+    alvo = tmp_path / "101.jpg"
+    truncado = alvo.read_bytes()[:-50]
+    alvo.write_bytes(truncado)
+    res, sessao, _, _ = rodar_lote(tmp_path, ["101", "102"])
+    assert sessao.pedidos == []
+    assert estados(res) == ["falhou", "cache"] and res["codigo"] == 10
+    assert "sem registo ou alterado" in res["itens"][0]["erro"]
+    assert alvo.read_bytes() == truncado, "o ficheiro fica intacto"
+
+
+def test_p10_miniatura_sem_registo_nao_e_adotada(tmp_path):
+    import json
+    miniatura = jpeg_bom(300)  # JPEG valido, mas nao foi este programa que o baixou
+    (tmp_path / "117.jpg").write_bytes(miniatura)
+    res, sessao, _, _ = rodar_lote(tmp_path, ["117"])
+    assert sessao.pedidos == [] and estados(res) == ["falhou"]
+    assert (tmp_path / "117.jpg").read_bytes() == miniatura
+    registo = json.loads((tmp_path / digitarq.REGISTO).read_text(encoding="utf-8"))
+    assert "117" not in registo["itens"]
+
+
+def test_p10_registo_de_outro_tipo_e_erro_sem_pedidos(tmp_path):
+    rodar_lote(tmp_path, ["101"], thumb=True)
+    res, sessao, _, _ = rodar_lote(tmp_path, ["102"])
+    assert res["codigo"] == 1 and sessao.pedidos == []
+    assert "miniatura" in res["erro"]
+
+
+def test_p10_registo_ilegivel_e_erro_sem_pedidos(tmp_path):
+    (tmp_path / digitarq.REGISTO).write_text("{nao e json", encoding="utf-8")
+    res, sessao, _, _ = rodar_lote(tmp_path, ["101"])
+    assert res["codigo"] == 1 and sessao.pedidos == [] and "ilegivel" in res["erro"]
+
+
+def test_p10_registado_mas_apagado_e_baixado_de_novo(tmp_path):
+    rodar_lote(tmp_path, ["101"])
+    (tmp_path / "101.jpg").unlink()
+    res, sessao, _, _ = rodar_lote(tmp_path, ["101"])
+    assert sessao.pedidos == ["101"] and estados(res) == ["ok"]
+
+
+# --------------------------------------------------------------------------- #
+# P11: gravacao do registo e interrupcao
+# --------------------------------------------------------------------------- #
+def test_p11_registo_preso_duas_vezes_grava_na_terceira(tmp_path, monkeypatch):
+    original = os.replace
+    falhas = {"n": 0}
+
+    def replace(src, dst):
+        if str(dst).endswith(digitarq.REGISTO) and falhas["n"] < 2:
+            falhas["n"] += 1
+            raise PermissionError("preso")
+        return original(src, dst)
+    monkeypatch.setattr(digitarq.os, "replace", replace)
+    res, _, _, dormidas = rodar_lote(tmp_path, ["101"])
+    assert res["codigo"] == 0 and estados(res) == ["ok"]
+    assert dormidas[1:3] == [0.05, 0.15]
+    assert sem_temporarios(tmp_path)
+
+
+def test_p11_registo_sempre_preso_preserva_o_anterior(tmp_path, monkeypatch):
+    import json
+    rodar_lote(tmp_path, ["101"])
+    anterior = (tmp_path / digitarq.REGISTO).read_text(encoding="utf-8")
+    original = os.replace
+
+    def replace(src, dst):
+        if str(dst).endswith(digitarq.REGISTO):
+            raise PermissionError("preso")
+        return original(src, dst)
+    monkeypatch.setattr(digitarq.os, "replace", replace)
+    res, sessao, _, _ = rodar_lote(tmp_path, ["101", "102"])
+    assert res["codigo"] == 1 and "registo" in res["erro"]
+    assert sessao.pedidos == ["102"]
+    assert not (tmp_path / "102.jpg").exists(), "sem registo nao se publica"
+    assert (tmp_path / digitarq.REGISTO).read_text(encoding="utf-8") == anterior
+    json.loads(anterior)
+    assert sem_temporarios(tmp_path)
+
+
+def test_p11_interrupcao_entre_registar_e_publicar(tmp_path, monkeypatch):
+    original = digitarq._gravar_registo
+    vezes = {"n": 0}
+
+    def gravar(pasta, registo, dormir):
+        original(pasta, registo, dormir)
+        vezes["n"] += 1
+        if vezes["n"] == 1:
+            raise KeyboardInterrupt
+    monkeypatch.setattr(digitarq, "_gravar_registo", gravar)
+    res, sessao, _, _ = rodar_lote(tmp_path, ["101", "102"])
+    assert res["codigo"] == 130 and res["parada"] == "interrompido"
+    assert sessao.pedidos == ["101"]
+    assert not (tmp_path / "101.jpg").exists() and sem_temporarios(tmp_path)
+
+    monkeypatch.setattr(digitarq, "_gravar_registo", original)
+    res, sessao, _, _ = rodar_lote(tmp_path, ["101"])
+    assert sessao.pedidos == ["101"] and estados(res) == ["ok"]
+
+
+# --------------------------------------------------------------------------- #
+# P13: a linha de comandos imprime um unico JSON e devolve o codigo
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("cenario, codigo", [("ok", 0), ("falhas", 10), ("orcamento", 11),
+                                             ("servidor", 12)])
+def test_p13_um_json_e_o_codigo(cenario, codigo, tmp_path, monkeypatch, capsys):
+    import json
+
+    def roteiro(file_id, n):
+        if cenario == "falhas" and file_id == "102":
+            return RespostaImagem(status=404)
+        if cenario == "servidor":
+            return RespostaImagem(status=403)
+        return sempre_bom(file_id, n)
+    sessao = SessaoLote(roteiro)
+    monkeypatch.setattr(digitarq, "_session", lambda: sessao)
+    monkeypatch.setattr(digitarq.time, "sleep", lambda s: None)
+    argv = ["download-lote", "--pasta", str(tmp_path), "101", "102", "103"]
+    if cenario == "orcamento":
+        argv[3:3] = ["--orcamento", "2"]
+    assert digitarq.main(argv) == codigo
+    out = capsys.readouterr()
+    saida = json.loads(out.out)  # rebenta se houver mais que um JSON ou texto solto
+    assert saida["codigo"] == codigo and len(saida["itens"]) == 3
+    assert out.err.startswith("download-lote:")
+
+
+def test_p13_51_ids_e_erro(tmp_path, monkeypatch, capsys, sem_rede):
+    import json
+    ids = [str(100 + i) for i in range(51)]
+    assert digitarq.main(["download-lote", "--pasta", str(tmp_path / "x")] + ids) == 1
+    saida = json.loads(capsys.readouterr().out)
+    assert saida["pedidos"] == 0 and "ate 50" in saida["erro"]
+    assert all(s.pedidos == [] for s in sem_rede)
