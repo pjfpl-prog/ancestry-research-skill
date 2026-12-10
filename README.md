@@ -107,8 +107,6 @@ pip install -r scripts/requirements.txt
 - Pacotes Python listados em [`scripts/requirements.txt`](scripts/requirements.txt) — tipicamente:
   - `requests` — chamadas às APIs dos arquivos.
   - `Pillow` (PIL) — recorte, ampliação, *autocontrast* e *threshold* das imagens para leitura.
-  - `getmyancestors` — **opcional**, em `scripts/requirements-familysearch.txt`: extração de árvore
-    do FamilySearch para GEDCOM (login do próprio utilizador).
   - `truststore` e `PyMuPDF` — **opcionais**, em `scripts/requirements-hemeroteca.txt`: só para a
     Hemeroteca da BN (o certificado dela não é validado pelo `certifi`; o PyMuPDF lê o PDF).
     O `truststore` exige **Python 3.10+**; em 3.9 ficam fora só os subcomandos de rede
@@ -116,8 +114,7 @@ pip install -r scripts/requirements.txt
 
 Instale com `pip install -r scripts/requirements.txt`. As dependências têm **limites de versão**
 (intervalos, não pinos exactos): a skill é copiada para ambientes alheios, e pino exacto gera
-conflito com o que já lá está. `getmyancestors` fica em `scripts/requirements-familysearch.txt`,
-à parte, porque só serve a quem usa o FamilySearch.
+conflito com o que já lá está.
 
 ---
 
@@ -133,9 +130,9 @@ funciona sem login); são opcionais conforme as fontes que quiser usar.
 | `NOTIFY_TELEGRAM_CHAT` | `scripts/notify.py` | ID de chat de destino das notificações | Opcional |
 
 **Não há variável de ambiente para o FamilySearch.** Nenhum script deste repositório faz login
-no FamilySearch: a extração da árvore é feita pela ferramenta externa `getmyancestors`, que pede
-a senha interativamente. Não passe a senha em argumento de linha de comando (fica visível na
-lista de processos da máquina). Ver `references/02-familysearch.md`.
+no FamilySearch nem baixa a árvore. Para levar a árvore a um GEDCOM, use um programa certificado
+pelo FamilySearch, que faz o login oficial; os termos de uso proíbem baixar em massa por software
+sem autorização escrita. Ver `references/02-familysearch.md`, §5.
 
 Use a entrada mascarada/gestor protegido do ambiente para a configuração sensível;
 não cole credenciais no chat, em comandos, URLs, argumentos ou logs. Não execute o

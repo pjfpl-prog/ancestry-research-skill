@@ -10,5 +10,3 @@ requests>=2.31,<3      # chamadas HTTP as APIs de arquivos (DigitArq) e ao Teleg
 Pillow>=10,<13         # recorte/realce de imagens para leitura paleografica (image_tools.py)
 
 # gedcom_audit.py nao tem dependencia externa: usa so a biblioteca-padrao.
-# getmyancestors (FamilySearch) esta a parte, em requirements-familysearch.txt:
-# so serve a quem usa aquela fonte e traz dependencias proprias.
