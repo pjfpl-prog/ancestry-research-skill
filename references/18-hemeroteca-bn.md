@@ -81,10 +81,11 @@ acesso funcionando:
 - **Um pedido por vez por servidor.** O script não paraleliza dentro de um processo e pausa entre
   pedidos da mesma sessão. Isso **não** coordena processos diferentes: se vários scripts seus
   coletam ao mesmo tempo, a carga que o servidor sente é a soma, e a trava por host é sua.
-- **Intervalo entre pedidos, sorteado.** A razão é reduzir carga sobre um serviço público; o
-  sorteio evita o padrão regular que filtros anti-robô procuram. O script sorteia entre `--delay`
-  e o dobro; para coleta longa, suba a base para 6 a 8 segundos e acrescente uma pausa longa a
-  cada dezena de pedidos. Declare antes de começar quantas edições vai pedir, e **pare** se o
+- **Intervalo entre pedidos, sorteado.** A razão é não sobrecarregar um serviço público. O
+  intervalo nunca fica abaixo de `--delay`, e o sorteio espalha os pedidos no tempo, para que
+  várias coletas com o mesmo `--delay` não cheguem ao servidor no mesmo instante. O script sorteia
+  entre `--delay` e o dobro; para coleta longa, suba a base para 6 a 8 segundos e acrescente uma
+  pausa longa a cada dezena de pedidos. Declare antes de começar quantas edições vai pedir, e **pare** se o
   servidor responder 429 ou 5xx repetidos: isso é o servidor a pedir para parar, não um obstáculo.
 - **Identifique-se com honestidade.** O script se apresenta como `hemeroteca-bn-cli/1.0`, com o
   endereço do projeto, e manda o `Referer` do visualizador no pedido do PDF. Não troque por um

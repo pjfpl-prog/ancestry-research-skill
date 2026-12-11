@@ -161,8 +161,10 @@ def _sessao():
 def _pausar(delay):
     """
     Pausa SORTEADA entre pedidos da mesma sessao, entre `delay` e o dobro. Existe
-    para reduzir a carga sobre um servidor publico; o sorteio evita o padrao
-    regular que os filtros anti-robo procuram. `delay=0` desliga (testes).
+    para nao sobrecarregar um servidor publico: garante pelo menos `delay` entre
+    pedidos, e o sorteio espalha os pedidos no tempo, para que varias coletas com
+    o mesmo `--delay` nao cheguem ao servidor no mesmo instante. `delay=0`
+    desliga (testes).
     """
     if delay and delay > 0:
         time.sleep(random.uniform(delay, delay * 2))
