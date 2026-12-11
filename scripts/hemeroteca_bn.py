@@ -97,10 +97,12 @@ MAX_RETRIES = 3
 # por dados, nao duracao: um servidor que nunca pare de mandar bytes ocuparia o
 # disco sem nunca disparar o timeout.
 MAX_PDF_BYTES = 300 * 1024 * 1024
-# Cabecalhos de navegador. O servidor da BN e um ASP.NET antigo; identificar-se
-# como navegador e o que ele espera de quem le a lista.
-USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-              "(KHTML, like Gecko) Chrome/128.0 Safari/537.36")
+# Identificacao honesta: nome da ferramenta e endereco do projeto, para que a BN
+# saiba quem pede. Medido em 09/12/2026: a lista de ocorrencias e o servidor de
+# PDF atendem este User-Agent igual a um navegador (mesmas edicoes, PDF integro).
+# Se um dia a BN recusar, registre data e status no guia 18 §6.6.
+USER_AGENT = ("hemeroteca-bn-cli/1.0 "
+              "(+https://github.com/pjfpl-prog/ancestry-research-skill)")
 
 # Uma linha da tabela de ocorrencias, depois de tirar as tags:
 #   "ano 1922\edicao a00165 1"
@@ -159,8 +161,10 @@ def _sessao():
 def _pausar(delay):
     """
     Pausa SORTEADA entre pedidos da mesma sessao, entre `delay` e o dobro. Existe
-    para reduzir a carga sobre um servidor publico; o sorteio evita o padrao
-    regular que os filtros anti-robo procuram. `delay=0` desliga (testes).
+    para nao sobrecarregar um servidor publico: garante pelo menos `delay` entre
+    pedidos, e o sorteio espalha os pedidos no tempo, para que varias coletas com
+    o mesmo `--delay` nao cheguem ao servidor no mesmo instante. `delay=0`
+    desliga (testes).
     """
     if delay and delay > 0:
         time.sleep(random.uniform(delay, delay * 2))
