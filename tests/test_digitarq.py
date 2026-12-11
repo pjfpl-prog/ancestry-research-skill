@@ -218,11 +218,13 @@ def test_nao_sobrescreve_sem_force(monkeypatch, tmp_path):
 
 def test_jpeg_valido_e_gravado(monkeypatch, tmp_path, capsys):
     destino = tmp_path / "folio.jpg"
-    corpo = b"\xff\xd8\xff" + b"\x00" * 1000
+    # O JPEG tem de terminar no marcador FF D9: sem ele o download recusa como truncado.
+    corpo = b"\xff\xd8\xff" + b"\x00" * 1000 + b"\xff\xd9"
     preparar_download(monkeypatch, corpo, "image/jpeg")
     digitarq.cmd_download(Args(saida=str(destino)))
     assert destino.read_bytes() == corpo
-    assert not (tmp_path / "folio.jpg.part").exists(), "temporario tem de sumir"
+    # O temporario agora tem nome unico (.folio.jpg.XXXX.part): conferir a pasta toda.
+    assert [p.name for p in tmp_path.iterdir()] == ["folio.jpg"], "temporario tem de sumir"
 
 
 # --------------------------------------------------------------------------- #
@@ -305,7 +307,9 @@ def test_images_cli_preserva_inicio_do_lote(monkeypatch, capsys):
     monkeypatch.setattr(digitarq, "_get_json", fake)
     assert digitarq.main(["images", "guid", "--start", "5", "--max", "1", "--json"]) == 0
     output = json.loads(capsys.readouterr().out)
-    assert output == {"fromIndex": 5, "total": 10, "returned": 1, "results": [{"id": 6}]}
+    # `ids` e `conferencia` entraram para o maestro de varredura (FNV-1a de "6").
+    assert output == {"fromIndex": 5, "total": 10, "returned": 1, "results": [{"id": 6}],
+                      "ids": ["6"], "conferencia": "fnv1a32:330ca589"}
 
 
 @pytest.mark.parametrize("start, limit", [(-1, 1), (0, 0), (0, -1)])
