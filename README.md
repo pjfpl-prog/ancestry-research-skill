@@ -25,8 +25,9 @@ Um conjunto de instruções (`SKILL.md`), documentos de referência, *scripts* u
 - **Distinguir** o que está **documentado** (com fonte e cota) do que é **tradição/lenda**.
 - **Registar** achados com nível de confiança, marcando leituras incertas e homónimos.
 
-Quando houver delegação permitida, divida livros pertinentes em lotes entre subagentes;
-caso contrário, use o mesmo protocolo localmente. Conte a carga conjunta sobre o arquivo.
+Quando houver delegação permitida, baixe em série e distribua a leitura: um agente baixa
+por vez e vários leem os lotes já baixados; caso contrário, use o mesmo protocolo
+localmente. Conte a carga conjunta sobre o arquivo.
 
 ## Para quem
 
@@ -63,7 +64,7 @@ públicas complementares e lógica de quebra de muros estão em `references/`.
 
 ## Instalação
 
-Requisitos prévios: **Git** e **Python 3** (3.9+ recomendado).
+Requisitos prévios: **Git** e **Python 3.10+**.
 
 ### 1. Clonar o repositório
 
@@ -103,7 +104,7 @@ pip install -r scripts/requirements.txt
 
 ## Dependências
 
-- **Python 3** (3.9+).
+- **Python 3.10+**.
 - Pacotes Python listados em [`scripts/requirements.txt`](scripts/requirements.txt) — tipicamente:
   - `requests` — chamadas às APIs dos arquivos.
   - `Pillow` (PIL) — recorte, ampliação, *autocontrast* e *threshold* das imagens para leitura.
@@ -111,8 +112,6 @@ pip install -r scripts/requirements.txt
     do FamilySearch para GEDCOM (login do próprio utilizador).
   - `truststore` e `PyMuPDF` — **opcionais**, em `scripts/requirements-hemeroteca.txt`: só para a
     Hemeroteca da BN (o certificado dela não é validado pelo `certifi`; o PyMuPDF lê o PDF).
-    O `truststore` exige **Python 3.10+**; em 3.9 ficam fora só os subcomandos de rede
-    (`edicoes`, `pdf`); `paginas`, `extrair` e `dpi` sobre um PDF já baixado correm.
 
 Instale com `pip install -r scripts/requirements.txt`. As dependências têm **limites de versão**
 (intervalos, não pinos exactos): a skill é copiada para ambientes alheios, e pino exacto gera
@@ -167,7 +166,9 @@ ancestry-research-skill/
 - **`scripts/`** — ferramentas concretas que o agente executa (com placeholders `{GUID}`,
   `{fileId}`, `TERMO`, `<ARK>`).
 - **`templates/`** — formatos de registo dos resultados, já com a disciplina de qualidade
-  (DOCUMENTADO vs. TRADIÇÃO, marca `[?]` para incerteza, sinalização de homónimos).
+  (DOCUMENTADO vs. TRADIÇÃO, marca `[?]` para incerteza, sinalização de homónimos), e os
+  maestros da varredura multiagente: `varredura.workflow.js` (Claude Code),
+  `varredura_workflow.py` (Antigravity) e o agente leitor `leitor_folios.agent.md`.
 - **`examples/`** — demonstrações de uso usando apenas **placeholders** ou registos públicos
   bem conhecidos; **nunca** a genealogia de um utilizador.
 
@@ -176,9 +177,13 @@ ancestry-research-skill/
 ## Aviso legal e ético
 
 - **Respeite os termos de uso** de cada arquivo e biblioteca. APIs públicas como a do DigitArq
-  são para consulta; não as sobrecarregue. Os scripts deste repositório pausam entre pedidos e
-  têm teto de resultados por execução, mas o teto é por processo: **vários agentes em paralelo
-  multiplicam a carga** sobre o mesmo servidor. Conte os pedidos do conjunto, não de cada um.
+  são para consulta; não as sobrecarregue. Na varredura de um livro, só um agente baixa por vez,
+  sempre pelo `digitarq.py download-lote`, com pausa sorteada de 1 a 6 s antes de cada pedido de
+  imagem e orçamento de pedidos por rodada (120, contando retentativas) que para o programa ao
+  chegar no teto; os leitores trabalham sobre os ficheiros já baixados. O que **continua sem
+  coordenação** são execuções separadas: duas varreduras, ou vários agentes a chamar os scripts
+  cada um por sua conta, **multiplicam a carga** sobre o mesmo servidor, porque teto e pausa são
+  por processo. Conte os pedidos do conjunto, não de cada um, e não rode duas varreduras juntas.
 - **FamilySearch: os termos restringem recolha automatizada e descarregamento em massa.** Usar a
   sua própria conta **não** é autorização para varrer o acervo. Exporte a **sua** árvore, em
   volume razoável. Se quiser ir além disso, leia os termos e, se for o caso, peça autorização.
