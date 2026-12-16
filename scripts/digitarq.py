@@ -28,6 +28,16 @@ subcomandos:
            Ex.:  python digitarq.py download {fileId}
                  python digitarq.py download {fileId} folio_007.jpg
 
+  download-lote  Baixa um lote de imagens (ate 50), UMA DE CADA VEZ, com pausa
+           sorteada de 1 a 6 s antes de cada pedido e orcamento de pedidos
+           (padrao 120, contando retentativas). Reaproveita o que o registo da
+           pasta confere e imprime um unico JSON. E o caminho de download da
+           varredura multiagente (references/06).
+           Ex.:  python digitarq.py download-lote --pasta DIR {fileId} {fileId}
+           Saida: 0 tudo ok/cache; 1 erro; 2 argumentos; 10 houve falhas;
+                  11 parou no orcamento; 12 parou por sinal do servidor;
+                  130 interrompido.
+
 Notas sobre codigos de referencia de paroquias:
   PT/TT/PRQ/<cod-paroquia>/<serie>/<livro>
   serie 001 = baptismos, 002 = casamentos, 003 = obitos, 004 = mistos.
@@ -60,10 +70,17 @@ identificadores sao fornecidos pelo utilizador na linha de comandos.
 """
 
 import argparse
+import hashlib
 import json
+import math
 import os
+import random
+import re
 import sys
+import tempfile
 import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 import requests
 
@@ -91,10 +108,60 @@ MAX_RETRIES = 3
 # Assinaturas de ficheiro de imagem (JPEG, PNG, TIFF LE/BE, GIF, BMP, WEBP=RIFF).
 IMAGE_MAGIC = (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"II*\x00", b"MM\x00*",
                b"GIF87a", b"GIF89a", b"BM", b"RIFF")
+JPEG_MAGIC = b"\xff\xd8\xff"
+# Tetos por imagem. Uma pagina de livro em alta resolucao tem poucos MB; 64 MiB ou
+# 120 s ja e resposta anomala (proxy a despejar lixo, ligacao a pingar bytes), e
+# o melhor e cortar e fechar a ligacao em vez de ocupar o servidor.
+IMAGEM_TETO_BYTES = 64 * 1024 * 1024
+IMAGEM_TETO_SEGUNDOS = 120.0
+# Quanto do fim do ficheiro se guarda para conferir o marcador final do JPEG.
+_CAUDA = 65536
+
+
+# Teto da espera pedida pelo servidor (Retry-After). Ate aqui respeita-se e tenta-se
+# de novo; acima disto o servidor esta a dizer "volte mais tarde", e quem decide
+# voltar e o utilizador, nao um processo que fica parado horas.
+RETRY_AFTER_TETO = 120.0
+
+# Formatos aceites ANTES de qualquer pedido ou caminho. O fileId vira nome de
+# ficheiro e parametro de URL; o GUID vira segmento de URL. Ate 15 digitos cabe em
+# inteiro seguro do JavaScript (o maestro de varredura trata os ids como texto, mas
+# o limite comum evita divergencia). O formato do GUID foi escrito a partir dos
+# GUIDs vistos no portal; nao ha contrato publicado que o garanta.
+_RE_FILE_ID = re.compile(r"[0-9]{1,15}")
+_RE_GUID = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
 
 
 class DigitarqError(Exception):
     """Falha de rede, de contrato da API ou de conteudo inesperado."""
+
+
+class FalhaImagem(DigitarqError):
+    """
+    Um pedido de imagem que nao deu ficheiro valido. `motivo` diz o que fazer:
+      rede      timeout ou erro de ligacao: vale nova tentativa
+      truncado  corpo menor que o anunciado ou JPEG sem marcador final: idem
+      status    HTTP diferente de 200 (ver `status` e `retry_after`)
+      conteudo  200 que nao e imagem (ou nao e JPEG, onde so JPEG serve)
+      limite    passou do teto de bytes ou de tempo
+      disco     erro ao gravar na pasta de destino
+    """
+
+    def __init__(self, mensagem, motivo, status=None, retry_after=None):
+        DigitarqError.__init__(self, mensagem)
+        self.motivo = motivo
+        self.status = status
+        self.retry_after = retry_after
+
+
+class ServidorPediuEspera(DigitarqError):
+    """O servidor pediu uma espera acima do teto: parar em vez de insistir."""
+
+    def __init__(self, segundos):
+        self.segundos = segundos
+        DigitarqError.__init__(
+            self, "o servidor pediu espera de %d s (acima do teto de %d s); "
+                  "pare e tente mais tarde" % (int(min(segundos, 10 ** 9)), RETRY_AFTER_TETO))
 
 
 # --------------------------------------------------------------------------- #
@@ -120,13 +187,79 @@ def _session():
     return s
 
 
-def _sleep_from_retry_after(resp, fallback):
-    """Respeita Retry-After quando o servidor o envia; senao usa o fallback."""
-    valor = resp.headers.get("Retry-After", "")
+def _segundos(minimo, maximo):
+    """
+    Tipo do argparse para pausas em segundos. `float()` aceita "nan", "inf" e
+    "1e999"; `time.sleep(nan)` rebenta com ValueError depois de ja ter havido
+    pedidos, e `inf` prende o processo para sempre. Recusa-se na linha de comandos.
+    """
+    def segundos(texto):
+        try:
+            valor = float(texto)
+        except (TypeError, ValueError):
+            raise argparse.ArgumentTypeError("%r nao e um numero de segundos" % texto) from None
+        if not math.isfinite(valor) or valor < minimo or valor > maximo:
+            raise argparse.ArgumentTypeError(
+                "%r fora da faixa de %g a %g segundos" % (texto, minimo, maximo))
+        return valor
+    return segundos
+
+
+def _file_id(valor):
+    """
+    fileId so com digitos ASCII (1 a 15). `str.isdigit()` aceitava o "2" sobrescrito
+    e digitos arabes, e um `$` no fim da regex aceitava "123" seguido de quebra de
+    linha; o id vira nome de ficheiro, por isso "../../x" tem de ser barrado antes
+    de qualquer caminho.
+    """
+    if not isinstance(valor, str) or not _RE_FILE_ID.fullmatch(valor):
+        raise DigitarqError("fileId invalido: %r (esperado 1 a 15 digitos)" % (valor,))
+    return valor
+
+
+def _guid(valor):
+    """GUID so com letras, digitos e hifen, sem comecar por hifen (nao vira opcao)."""
+    if not isinstance(valor, str) or not _RE_GUID.fullmatch(valor):
+        raise DigitarqError("GUID invalido: %r" % (valor,))
+    return valor
+
+
+def _espera_retry_after(valor, padrao, agora=None):
+    """
+    Converte o cabecalho Retry-After em segundos de espera.
+
+    Aceita segundos ou data HTTP. A versao anterior fazia `max(float(valor), x)`:
+    "nan" passava (max devolve nan) e `time.sleep(nan)` rebentava; "86400"
+    prendia o processo um dia inteiro. Data sem fuso e tratada como UTC (subtrair
+    data sem fuso de data com fuso lancava TypeError). Ilegivel, negativo, nao
+    finito ou no passado dao `padrao`. Acima do teto lanca ServidorPediuEspera.
+    """
+    if valor is None:
+        return padrao
+    texto = str(valor).strip()
+    if not texto:
+        return padrao
     try:
-        return max(float(valor), fallback)
-    except (TypeError, ValueError):
-        return fallback
+        segundos = float(texto)
+    except ValueError:
+        try:
+            quando = parsedate_to_datetime(texto)
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return padrao
+        if quando is None:
+            return padrao
+        if quando.tzinfo is None:
+            quando = quando.replace(tzinfo=timezone.utc)
+        if agora is None:
+            agora = datetime.now(timezone.utc)
+        segundos = (quando - agora).total_seconds()
+        if segundos <= 0:
+            return padrao
+    if not math.isfinite(segundos) or segundos < 0:
+        return padrao
+    if segundos > RETRY_AFTER_TETO:
+        raise ServidorPediuEspera(segundos)
+    return segundos
 
 
 def _get_json(session, url, params=None, delay=DEFAULT_DELAY):
@@ -147,7 +280,9 @@ def _get_json(session, url, params=None, delay=DEFAULT_DELAY):
             if resp.status_code == 429 or 500 <= resp.status_code < 600:
                 ultimo = "HTTP %s" % resp.status_code
                 if tentativa < MAX_RETRIES:
-                    time.sleep(_sleep_from_retry_after(resp, espera))
+                    # Lanca ServidorPediuEspera se o servidor pedir mais que o teto.
+                    pedida = _espera_retry_after(resp.headers.get("Retry-After"), espera)
+                    time.sleep(max(pedida, espera))
                     espera *= 2
                     continue
             elif not resp.ok:
@@ -390,6 +525,7 @@ def cmd_search(args):
 # Subcomando: details
 # --------------------------------------------------------------------------- #
 def cmd_details(args):
+    _guid(args.guid)
     session = _session()
     data = _get_json(session, DETAILS_URL.format(guid=args.guid))
 
@@ -503,15 +639,55 @@ def list_images(session, guid, limit=None, delay=DEFAULT_DELAY, start=0):
     return imagens, total
 
 
+def conferencia_ids(ids):
+    """
+    Soma de conferencia da lista de fileIds: FNV-1a de 32 bits sobre os ids unidos
+    por virgula, como "fnv1a32:" + 8 hexadecimais. Nao e seguranca: serve para o
+    maestro de varredura apanhar um digito trocado quando a lista passa por um
+    agente (o mesmo calculo existe no template JS e no Python, com os mesmos vetores).
+    """
+    h = 0x811C9DC5
+    for byte in ",".join(ids).encode("ascii"):
+        h ^= byte
+        h = (h * 16777619) & 0xFFFFFFFF
+    return "fnv1a32:%08x" % h
+
+
+def _ids_numericos(imagens):
+    """Ids como texto, ou None se algum nao for 1 a 15 digitos ASCII."""
+    ids = []
+    for item in imagens:
+        ident = item.get("id") if isinstance(item, dict) else None
+        if isinstance(ident, bool) or not isinstance(ident, (int, str)):
+            return None
+        texto = str(ident)
+        if not _RE_FILE_ID.fullmatch(texto):
+            return None
+        ids.append(texto)
+    return ids
+
+
 def cmd_images(args):
+    _guid(args.guid)
     session = _session()
     imagens, total = list_images(session, args.guid, limit=args.max, delay=args.delay,
                                  start=args.start)
 
     if args.json:
-        print(json.dumps({"fromIndex": args.start, "total": total,
-                          "returned": len(imagens), "results": imagens},
-                         ensure_ascii=False, indent=2))
+        saida = {"fromIndex": args.start, "total": total,
+                 "returned": len(imagens), "results": imagens}
+        # `ids` e `conferencia` sao o que o maestro de varredura consome. So saem
+        # quando todos os ids sao numericos: um id fora do formato nao pode ser
+        # baixado pelo download-lote, e uma lista meio aproveitavel engana mais
+        # do que nenhuma.
+        ids = _ids_numericos(imagens)
+        if ids is None:
+            sys.stderr.write("Aviso: ha ids de imagem nao numericos; 'ids' e 'conferencia' "
+                             "omitidos do JSON (o download-lote so aceita fileId numerico)\n")
+        else:
+            saida["ids"] = ids
+            saida["conferencia"] = conferencia_ids(ids)
+        print(json.dumps(saida, ensure_ascii=False, indent=2))
         return
 
     if not imagens:
@@ -530,11 +706,141 @@ def cmd_images(args):
 
 
 # --------------------------------------------------------------------------- #
+# Download de uma imagem (usado por `download` e `download-lote`)
+# --------------------------------------------------------------------------- #
+def _fechar(resp):
+    fechar = getattr(resp, "close", None)
+    if fechar is not None:
+        fechar()
+
+
+def _jpeg_completo(cauda):
+    """
+    O JPEG tem de TERMINAR no marcador FF D9 (ignorando zeros e espacos finais).
+    A regra antiga ("FF D9 algures nos ultimos 64 KB") aceitava um ficheiro
+    cortado logo depois da miniatura EXIF, que tem o seu proprio FF D9.
+    """
+    return cauda.rstrip(b"\x00 \t\r\n").endswith(b"\xff\xd9")
+
+
+def _baixar_imagem(session, file_id, destino, thumb=False, so_jpeg=False,
+                   relogio=time.monotonic, antes_de_publicar=None,
+                   teto_bytes=IMAGEM_TETO_BYTES, teto_segundos=IMAGEM_TETO_SEGUNDOS):
+    """
+    Faz UM pedido de imagem e, se tudo conferir, publica-a em `destino`.
+
+    Decide antes de publicar: so HTTP 200 (204, 206 e 3xx passavam em `resp.ok`);
+    Content-Type de HTML ou JSON e recusado; a assinatura e conferida nos primeiros
+    12 bytes acumulados (o primeiro bloco pode ter 2 bytes); Content-Length, quando
+    veio sem Content-Encoding, tem de bater com o recebido; JPEG tem de terminar em
+    FF D9. Grava num temporario de nome unico na mesma pasta e so no fim o move
+    para o destino; `antes_de_publicar(info)` corre entre a validacao e a troca (o
+    lote regista o item ai). A resposta e fechada em todo caminho.
+
+    Devolve {arquivo, bytes, sha256, ctype, clen}. Lanca FalhaImagem.
+    """
+    base = THUMB_URL if thumb else DISSEMINATION_URL
+    inicio = relogio()
+    try:
+        resp = session.get(base, params={"fileId": file_id}, timeout=DEFAULT_TIMEOUT,
+                           stream=True, headers={"Accept": "image/*"})
+    except requests.exceptions.Timeout:
+        raise FalhaImagem("tempo esgotado (timeout) ao baixar fileId=%s" % file_id,
+                          "rede") from None
+    except requests.exceptions.RequestException as exc:
+        raise FalhaImagem("erro de rede ao baixar fileId=%s: %s" % (file_id, exc),
+                          "rede") from None
+
+    temporario = None
+    try:
+        status = getattr(resp, "status_code", None)
+        if status != 200:
+            raise FalhaImagem("HTTP %s ao baixar fileId=%s" % (status, file_id), "status",
+                              status=status, retry_after=resp.headers.get("Retry-After"))
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        clen = resp.headers.get("Content-Length")
+        codificado = bool(resp.headers.get("Content-Encoding"))
+        if "html" in ctype or "json" in ctype:
+            raise FalhaImagem(
+                "a resposta para fileId=%s nao e uma imagem (Content-Type: %s). "
+                "Nada foi gravado; confirme o fileId." % (file_id, ctype or "?"), "conteudo")
+
+        pasta = os.path.dirname(destino) or "."
+        os.makedirs(pasta, exist_ok=True)
+        fd, temporario = tempfile.mkstemp(prefix=".%s." % os.path.basename(destino),
+                                          suffix=".part", dir=pasta)
+        resumo = hashlib.sha256()
+        total = 0
+        cabeca = b""
+        cauda = b""
+        with os.fdopen(fd, "wb") as fh:
+            for pedaco in resp.iter_content(chunk_size=65536):
+                if relogio() - inicio > teto_segundos:
+                    raise FalhaImagem("fileId=%s passou de %d s; download abortado"
+                                      % (file_id, teto_segundos), "limite")
+                if not pedaco:
+                    continue
+                total += len(pedaco)
+                if total > teto_bytes:
+                    raise FalhaImagem("fileId=%s passou de %d bytes; download abortado"
+                                      % (file_id, teto_bytes), "limite")
+                if len(cabeca) < 12:
+                    cabeca = (cabeca + pedaco)[:12]
+                    if len(cabeca) >= 12:
+                        _conferir_assinatura(cabeca, file_id, ctype, so_jpeg)
+                resumo.update(pedaco)
+                cauda = (cauda + pedaco)[-_CAUDA:]
+                fh.write(pedaco)
+        if len(cabeca) < 12:
+            _conferir_assinatura(cabeca, file_id, ctype, so_jpeg)
+        if clen is not None and not codificado:
+            try:
+                esperado = int(clen)
+            except ValueError:
+                esperado = None
+            if esperado is not None and esperado != total:
+                raise FalhaImagem("fileId=%s veio com %d de %d bytes anunciados"
+                                  % (file_id, total, esperado), "truncado")
+        if cabeca.startswith(JPEG_MAGIC) and not _jpeg_completo(cauda):
+            raise FalhaImagem("fileId=%s: JPEG sem o marcador final (FF D9); corpo truncado"
+                              % file_id, "truncado")
+        info = {"arquivo": destino, "bytes": total, "sha256": resumo.hexdigest(),
+                "ctype": ctype, "clen": clen}
+        if antes_de_publicar is not None:
+            antes_de_publicar(info)
+        os.replace(temporario, destino)
+        temporario = None
+        return info
+    except requests.exceptions.RequestException as exc:
+        # Tem de vir antes do OSError: as excecoes do requests herdam de IOError.
+        raise FalhaImagem("ligacao interrompida a meio de fileId=%s: %s" % (file_id, exc),
+                          "truncado") from None
+    except OSError as exc:
+        raise FalhaImagem("erro ao gravar '%s': %s" % (destino, exc), "disco") from None
+    finally:
+        _fechar(resp)
+        if temporario is not None:
+            try:
+                os.remove(temporario)
+            except OSError:
+                pass
+
+
+def _conferir_assinatura(cabeca, file_id, ctype, so_jpeg):
+    aceites = (JPEG_MAGIC,) if so_jpeg else IMAGE_MAGIC
+    if not cabeca.startswith(aceites):
+        raise FalhaImagem(
+            "a resposta para fileId=%s nao e uma imagem%s (Content-Type: %s). "
+            "Nada foi gravado; confirme o fileId."
+            % (file_id, " JPEG" if so_jpeg else "", ctype or "?"), "conteudo")
+
+
+# --------------------------------------------------------------------------- #
 # Subcomando: download
 # --------------------------------------------------------------------------- #
 def cmd_download(args):
+    _file_id(args.file_id)
     session = _session()
-    base = THUMB_URL if args.thumb else DISSEMINATION_URL
     out = args.saida or ("thumb_%s.jpg" % args.file_id if args.thumb else "%s.jpg" % args.file_id)
     out = os.path.abspath(out)
 
@@ -542,56 +848,336 @@ def cmd_download(args):
         raise DigitarqError("'%s' ja existe. Use --force para sobrescrever ou indique "
                             "outro nome de saida." % out)
 
-    try:
-        resp = session.get(base, params={"fileId": args.file_id},
-                           timeout=DEFAULT_TIMEOUT, stream=True)
-    except requests.exceptions.Timeout:
-        raise DigitarqError("tempo esgotado (timeout) ao baixar fileId=%s" % args.file_id) from None
-    except requests.exceptions.RequestException as exc:
-        raise DigitarqError("erro de rede ao baixar fileId=%s: %s" % (args.file_id, exc)) from None
-
-    if not resp.ok:
-        raise DigitarqError("HTTP %s ao baixar fileId=%s" % (resp.status_code, args.file_id))
-
     # DECIDIR ANTES DE GRAVAR. A versao anterior avisava no stderr e gravava a
     # pagina de erro como .jpg, saindo com codigo 0; se o destino ja existisse,
-    # destruia o ficheiro bom. Aqui nada e escrito enquanto nao se confirma que
-    # o inicio do corpo tem assinatura de imagem.
-    ctype = (resp.headers.get("Content-Type") or "").lower()
-    chunks = resp.iter_content(chunk_size=65536)
-    primeiro = b""
-    for pedaco in chunks:
-        if pedaco:
-            primeiro = pedaco
+    # destruia o ficheiro bom. _baixar_imagem so publica depois de conferir.
+    info = _baixar_imagem(session, args.file_id, out, thumb=args.thumb)
+    print("Gravado: %s (%d bytes)" % (out, info["bytes"]))
+
+
+# --------------------------------------------------------------------------- #
+# Download em lote (download-lote): o unico caminho de download da varredura
+# --------------------------------------------------------------------------- #
+# Codigos de saida do download-lote. 2 fica reservado ao argparse.
+SAIDA_OK = 0
+SAIDA_ERRO = 1
+SAIDA_COM_FALHAS = 10
+SAIDA_ORCAMENTO = 11
+SAIDA_SERVIDOR = 12
+SAIDA_INTERROMPIDO = 130
+
+LOTE_MAX_IDS = 50
+ORCAMENTO_PADRAO = 120
+REGISTO = ".digitarq-lote.json"
+REGISTO_VERSAO = 1
+# Pausa sorteada antes de CADA pedido de imagem, inclusive o primeiro. Existe para
+# nao sobrecarregar o servico publico: um pedido de cada vez, com folga entre eles.
+# Depois de o servidor pedir calma (429, ou 503 com Retry-After) a faixa dobra,
+# uma vez so, ate ao fim do processo.
+PAUSA_LOTE = (1.0, 6.0)
+PAUSA_LOTE_APOS_SINAL = (2.0, 12.0)
+# Espera quando o 429/503 nao diz quanto esperar.
+ESPERA_SINAL_PADRAO = 30.0
+# Tentativas por imagem e esperas extra entre elas (alem da pausa sorteada).
+TENTATIVAS_IMAGEM = 3
+ESPERA_RETENTATIVA = (2.0, 4.0)
+# Pedidos seguidos sem imagem valida que fazem parar: um servidor em pane recebe
+# no maximo isto por processo.
+FALHAS_SEGUIDAS_MAX = 3
+# Esperas entre tentativas de gravar o registo quando o Windows o tem preso
+# (antivirus, indexador, sincronizacao).
+ESPERAS_REGISTO = (0.05, 0.15, 0.4)
+EVENTOS_MAX = 500
+
+
+def _orcamento(texto):
+    """Tipo do argparse para --orcamento: inteiro >= 1 (0, negativo e texto saem 2)."""
+    if not (isinstance(texto, str) and texto.isascii() and texto.isdigit()) or int(texto) < 1:
+        raise argparse.ArgumentTypeError("%r nao e um inteiro >= 1" % texto)
+    return int(texto)
+
+
+def _agora_utc():
+    return datetime.now(timezone.utc)
+
+
+def _carimbo(quando):
+    return quando.isoformat(timespec="milliseconds")
+
+
+def _sha256_ficheiro(caminho):
+    h = hashlib.sha256()
+    with open(caminho, "rb") as fh:
+        for bloco in iter(lambda: fh.read(1 << 20), b""):
+            h.update(bloco)
+    return h.hexdigest()
+
+
+def _ler_registo(pasta, tipo):
+    """
+    Le o registo da pasta. Pasta sem registo comeca vazia. Registo ilegivel ou de
+    outro tipo (miniatura x alta) e erro antes de qualquer pedido: misturar os dois
+    numa pasta faria o cache servir miniatura como pagina em alta resolucao.
+    """
+    caminho = os.path.join(pasta, REGISTO)
+    if not os.path.exists(caminho):
+        return {"versao": REGISTO_VERSAO, "tipo": tipo, "itens": {}, "eventos": []}
+    try:
+        with open(caminho, encoding="utf-8") as fh:
+            dados = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise DigitarqError("registo '%s' ilegivel (%s); mova-o ou use outra pasta"
+                            % (caminho, exc)) from None
+    if (not isinstance(dados, dict) or dados.get("versao") != REGISTO_VERSAO
+            or not isinstance(dados.get("itens"), dict)
+            or not isinstance(dados.get("eventos"), list)):
+        raise DigitarqError("registo '%s' fora do formato esperado; mova-o ou use outra pasta"
+                            % caminho)
+    if dados.get("tipo") != tipo:
+        raise DigitarqError("a pasta '%s' tem registo de %s e este pedido e de %s; "
+                            "use outra pasta" % (pasta, dados.get("tipo"), tipo))
+    return dados
+
+
+def _gravar_registo(pasta, registo, dormir):
+    """
+    Escrita atomica: temporario na mesma pasta e os.replace. No Windows o replace
+    falha com PermissionError se outro processo tiver o ficheiro aberto; tenta-se
+    de novo depois de 50, 150 e 400 ms. Se nunca conseguir, o registo anterior
+    fica intacto (o replace e tudo ou nada) e a execucao para.
+    """
+    caminho = os.path.join(pasta, REGISTO)
+    registo["eventos"] = registo["eventos"][-EVENTOS_MAX:]
+    fd, temporario = tempfile.mkstemp(prefix=".digitarq-lote.", suffix=".tmp", dir=pasta)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(registo, fh, ensure_ascii=True, indent=1, sort_keys=True)
+        esperas = list(ESPERAS_REGISTO)
+        while True:
+            try:
+                os.replace(temporario, caminho)
+                temporario = None
+                return
+            except PermissionError:
+                if not esperas:
+                    raise DigitarqError("nao foi possivel gravar o registo '%s' (ficheiro "
+                                        "preso por outro processo)" % caminho) from None
+                dormir(esperas.pop(0))
+    finally:
+        if temporario is not None:
+            try:
+                os.remove(temporario)
+            except OSError:
+                pass
+
+
+def _estado_cache(pasta, file_id, registo):
+    """
+    'cache' se o ficheiro existe e confere com o registo; 'baixar' se nao existe;
+    'alheio' se existe sem registo ou alterado. Arquivo alheio nunca e adotado nem
+    sobrescrito: uma miniatura com o mesmo nome passaria por pagina boa.
+    """
+    nome = "%s.jpg" % file_id
+    caminho = os.path.join(pasta, nome)
+    if not os.path.exists(caminho):
+        return "baixar"
+    item = registo["itens"].get(file_id)
+    if not isinstance(item, dict) or item.get("arquivo") != nome:
+        return "alheio"
+    try:
+        if os.path.getsize(caminho) != item.get("bytes"):
+            return "alheio"
+        if _sha256_ficheiro(caminho) != item.get("sha256"):
+            return "alheio"
+    except OSError:
+        return "alheio"
+    return "cache"
+
+
+def baixar_lote(session, ids, pasta, orcamento=ORCAMENTO_PADRAO, thumb=False,
+                dormir=None, sortear=None, agora=None):
+    """
+    Baixa um lote de imagens JPEG, uma de cada vez, para `pasta`.
+
+    Conta PEDIDOS de imagem enviados (com retentativas) contra `orcamento` e para
+    ao chegar nele. Para tambem quando o servidor pede: 403, Retry-After acima de
+    120 s, ou 3 pedidos seguidos sem imagem valida. Nunca lanca: devolve sempre o
+    resultado, com `codigo` (0, 1, 10, 11, 12 ou 130) e um item por id na ordem
+    pedida, cada um em ok, cache, falhou ou pendente.
+    """
+    # Resolvidos na chamada (e nao na definicao) para os testes poderem trocar
+    # time.sleep e random.uniform tambem quando o lote corre pela linha de comandos.
+    dormir = dormir or time.sleep
+    sortear = sortear or random.uniform
+    agora = agora or _agora_utc
+    tipo = "miniatura" if thumb else "alta"
+    resultado = {"versao": REGISTO_VERSAO, "tipo": tipo, "orcamento": orcamento,
+                 "pedidos": 0, "parada": None, "sinalServidor": None, "erro": None,
+                 "itens": [], "codigo": SAIDA_OK}
+    itens = []
+    registo = None
+    try:
+        if not isinstance(ids, (list, tuple)) or not ids:
+            raise DigitarqError("download-lote precisa de pelo menos um fileId")
+        if len(ids) > LOTE_MAX_IDS:
+            raise DigitarqError("download-lote aceita ate %d fileIds por execucao (veio %d)"
+                                % (LOTE_MAX_IDS, len(ids)))
+        for file_id in ids:
+            _file_id(file_id)
+        if len(set(ids)) != len(ids):
+            raise DigitarqError("fileId repetido no lote")
+        if (isinstance(orcamento, bool) or not isinstance(orcamento, int)
+                or orcamento < 1):
+            raise DigitarqError("orcamento tem de ser inteiro >= 1")
+        pasta = os.path.abspath(pasta)
+        os.makedirs(pasta, exist_ok=True)
+        registo = _ler_registo(pasta, tipo)
+        resultado["pasta"] = pasta
+        itens = [{"id": i, "estado": "pendente", "arquivo": None, "tentativas": 0,
+                  "erro": None} for i in ids]
+        resultado["itens"] = itens
+        _executar_lote(session, itens, pasta, orcamento, thumb, registo, resultado,
+                       dormir, sortear, agora)
+    except DigitarqError as exc:
+        resultado["erro"] = str(exc)
+        resultado["parada"] = "erro"
+        resultado["codigo"] = SAIDA_ERRO
+        return resultado
+    except KeyboardInterrupt:
+        resultado["parada"] = "interrompido"
+        resultado["codigo"] = SAIDA_INTERROMPIDO
+        if registo is not None:
+            try:
+                _gravar_registo(pasta, registo, dormir)
+            except DigitarqError:
+                pass
+        return resultado
+
+    if resultado["parada"] == "servidor":
+        resultado["codigo"] = SAIDA_SERVIDOR
+    elif resultado["parada"] == "orcamento":
+        resultado["codigo"] = SAIDA_ORCAMENTO
+    elif any(i["estado"] == "falhou" for i in itens):
+        resultado["codigo"] = SAIDA_COM_FALHAS
+    return resultado
+
+
+def _executar_lote(session, itens, pasta, orcamento, thumb, registo, resultado,
+                   dormir, sortear, agora):
+    faixa = PAUSA_LOTE
+    falhas_seguidas = 0
+
+    def evento(file_id, tentativa, falha):
+        registo["eventos"].append({
+            "quando": _carimbo(agora()), "id": file_id, "tentativa": tentativa,
+            "motivo": falha.motivo, "status": falha.status,
+            "retryAfter": falha.retry_after, "mensagem": str(falha)})
+
+    def parar(motivo, sinal=None):
+        resultado["parada"] = motivo
+        if sinal is not None:
+            resultado["sinalServidor"] = sinal
+
+    for item in itens:
+        if resultado["parada"]:
+            break
+        file_id = item["id"]
+        nome = "%s.jpg" % file_id
+        estado = _estado_cache(pasta, file_id, registo)
+        if estado == "cache":
+            item["estado"], item["arquivo"] = "cache", nome
+            continue
+        if estado == "alheio":
+            item["estado"] = "falhou"
+            item["erro"] = ("arquivo sem registo ou alterado; mova-o ou use outra pasta")
+            continue
+
+        while not resultado["parada"]:
+            if resultado["pedidos"] >= orcamento:
+                parar("orcamento")
+                break
+            # Antes de CADA pedido, para nao sobrecarregar o servico.
+            dormir(sortear(*faixa))
+            resultado["pedidos"] += 1
+            item["tentativas"] += 1
+            inicio = agora()
+
+            def registar(info, item=item, inicio=inicio, nome=nome):
+                # O item entra no registo ANTES de o temporario virar o ficheiro
+                # final: um ficheiro publicado tem sempre registo que o confira.
+                registo["itens"][item["id"]] = {
+                    "arquivo": nome, "bytes": info["bytes"], "sha256": info["sha256"],
+                    "ctype": info["ctype"], "clen": info["clen"],
+                    "tentativas": item["tentativas"], "inicio": _carimbo(inicio),
+                    "fim": _carimbo(agora())}
+                _gravar_registo(pasta, registo, dormir)
+
+            try:
+                _baixar_imagem(session, file_id, os.path.join(pasta, nome), thumb=thumb,
+                               so_jpeg=True, antes_de_publicar=registar)
+            except FalhaImagem as falha:
+                evento(file_id, item["tentativas"], falha)
+                item["erro"] = str(falha)
+                falhas_seguidas += 1
+                if falha.motivo == "status" and falha.status == 403:
+                    item["estado"] = "falhou"
+                    parar("servidor", "403")
+                    break
+                sinal = falha.motivo == "status" and (
+                    falha.status == 429 or (falha.status == 503 and falha.retry_after))
+                if sinal:
+                    resultado["sinalServidor"] = str(falha.status)
+                    try:
+                        espera = _espera_retry_after(falha.retry_after, ESPERA_SINAL_PADRAO,
+                                                     agora=agora())
+                    except ServidorPediuEspera as longa:
+                        item["erro"] = str(longa)
+                        parar("servidor", str(falha.status))
+                        break
+                if falhas_seguidas >= FALHAS_SEGUIDAS_MAX:
+                    item["estado"] = "falhou"
+                    parar("servidor", resultado["sinalServidor"] or "falhas_seguidas")
+                    break
+                transitoria = sinal or falha.motivo in ("rede", "truncado") or (
+                    falha.motivo == "status" and isinstance(falha.status, int)
+                    and 500 <= falha.status < 600)
+                if not transitoria or item["tentativas"] >= TENTATIVAS_IMAGEM:
+                    item["estado"] = "falhou"
+                    break
+                if sinal:
+                    dormir(espera)
+                    faixa = PAUSA_LOTE_APOS_SINAL
+                else:
+                    dormir(ESPERA_RETENTATIVA[min(item["tentativas"],
+                                                  len(ESPERA_RETENTATIVA)) - 1])
+                continue
+            item["estado"], item["arquivo"], item["erro"] = "ok", nome, None
+            falhas_seguidas = 0
             break
 
-    if "html" in ctype or "json" in ctype or not primeiro.startswith(IMAGE_MAGIC):
-        raise DigitarqError(
-            "a resposta para fileId=%s nao e uma imagem (Content-Type: %s). "
-            "Nada foi gravado; confirme o fileId." % (args.file_id, ctype or "?"))
+    for item in itens:
+        if item["estado"] == "pendente" and not resultado["parada"]:
+            item["estado"] = "falhou"
+    _gravar_registo(pasta, registo, dormir)
 
-    # Grava em ficheiro temporario e so no fim substitui o destino: um download
-    # interrompido nao deixa .jpg truncado no lugar de um bom.
-    parcial = out + ".part"
-    total = 0
-    try:
-        os.makedirs(os.path.dirname(parcial) or ".", exist_ok=True)
-        with open(parcial, "wb") as fh:
-            fh.write(primeiro)
-            total += len(primeiro)
-            for pedaco in chunks:
-                if pedaco:
-                    fh.write(pedaco)
-                    total += len(pedaco)
-        os.replace(parcial, out)
-    except OSError as exc:
-        try:
-            os.remove(parcial)
-        except OSError:
-            pass
-        raise DigitarqError("erro ao gravar '%s': %s" % (out, exc)) from None
 
-    print("Gravado: %s (%d bytes)" % (out, total))
+def cmd_download_lote(args):
+    resultado = baixar_lote(_session(), args.ids, args.pasta, orcamento=args.orcamento,
+                            thumb=args.thumb)
+    # Um unico JSON no stdout em qualquer desfecho: e o que o baixador devolve ao
+    # maestro. O resumo humano vai para o stderr.
+    print(json.dumps(resultado, ensure_ascii=False, indent=1))
+    contagem = {}
+    for item in resultado["itens"]:
+        contagem[item["estado"]] = contagem.get(item["estado"], 0) + 1
+    sys.stderr.write("download-lote: %d ok, %d cache, %d falhou, %d pendente; %d pedidos de %d;"
+                     " parada: %s%s\n"
+                     % (contagem.get("ok", 0), contagem.get("cache", 0),
+                        contagem.get("falhou", 0), contagem.get("pendente", 0),
+                        resultado["pedidos"], resultado["orcamento"],
+                        resultado["parada"] or "nenhuma",
+                        "; erro: %s" % resultado["erro"] if resultado["erro"] else ""))
+    return resultado["codigo"]
 
 
 # --------------------------------------------------------------------------- #
@@ -622,7 +1208,7 @@ def build_parser():
                           help="Sentido da ordenacao (ignorado com --sort relevance).")
     p_search.add_argument("--with-images", action="store_true",
                           help="Filtra no SERVIDOR so documentos com imagens (hasImages=true).")
-    p_search.add_argument("--delay", type=float, default=DEFAULT_DELAY,
+    p_search.add_argument("--delay", type=_segundos(0.0, 60.0), default=DEFAULT_DELAY,
                           help="Pausa em segundos entre pedidos (padrao: %.1f)." % DEFAULT_DELAY)
     p_search.add_argument("--json", action="store_true",
                           help="Imprime um objeto JSON unico com total, notas e resultados.")
@@ -639,7 +1225,7 @@ def build_parser():
                           help="Indice inicial de base zero (padrao: 0).")
     p_images.add_argument("--max", type=int, default=None,
                           help="Teto de imagens a listar (padrao: todas).")
-    p_images.add_argument("--delay", type=float, default=DEFAULT_DELAY,
+    p_images.add_argument("--delay", type=_segundos(0.0, 60.0), default=DEFAULT_DELAY,
                           help="Pausa em segundos entre pedidos (padrao: %.1f)." % DEFAULT_DELAY)
     p_images.add_argument("--json", action="store_true", help="Imprime o JSON bruto.")
     p_images.set_defaults(func=cmd_images)
@@ -654,6 +1240,21 @@ def build_parser():
                             help="Sobrescreve o ficheiro de saida se ja existir.")
     p_download.set_defaults(func=cmd_download)
 
+    p_lote = sub.add_parser(
+        "download-lote",
+        help="Baixa um lote de imagens JPEG, uma de cada vez, com pausa sorteada e orcamento.")
+    p_lote.add_argument("--pasta", required=True,
+                        help="Pasta de destino (fora de pastas sincronizadas, como o OneDrive).")
+    p_lote.add_argument("--orcamento", type=_orcamento, default=ORCAMENTO_PADRAO,
+                        help="Teto de PEDIDOS de imagem, contando retentativas (padrao: %d). "
+                             "Ao chegar nele o comando para e sai com %d."
+                             % (ORCAMENTO_PADRAO, SAIDA_ORCAMENTO))
+    p_lote.add_argument("--thumb", action="store_true",
+                        help="Baixa miniaturas em vez da alta resolucao (pasta propria).")
+    p_lote.add_argument("ids", nargs="+", metavar="ID",
+                        help="fileIds (ate %d), cada um de 1 a 15 digitos." % LOTE_MAX_IDS)
+    p_lote.set_defaults(func=cmd_download_lote)
+
     return parser
 
 
@@ -662,14 +1263,15 @@ def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        args.func(args)
+        codigo = args.func(args)
     except DigitarqError as exc:
         sys.stderr.write("Erro: %s\n" % exc)
         return 1
     except KeyboardInterrupt:
         sys.stderr.write("\nInterrompido pelo utilizador.\n")
         return 130
-    return 0
+    # download-lote devolve o seu codigo (10, 11, 12...); os outros devolvem None.
+    return codigo if isinstance(codigo, int) else 0
 
 
 if __name__ == "__main__":

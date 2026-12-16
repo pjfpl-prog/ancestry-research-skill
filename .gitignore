@@ -43,10 +43,11 @@
 !scripts/requirements-hemeroteca.txt
 !scripts/requirements-dev.txt
 
-# Templates: markdown e o esqueleto de workflow
+# Templates: markdown e os dois maestros de varredura (JS e Python)
 !templates/
 !templates/*.md
 !templates/*.js
+!templates/*.py
 
 # Exemplos: so markdown. Imagem de exemplo exige linha propria e conferencia.
 !examples/

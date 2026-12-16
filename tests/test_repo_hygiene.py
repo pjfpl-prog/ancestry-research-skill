@@ -46,7 +46,10 @@ EMAILS_PERMITIDOS = re.compile(
     # autor do commit inicial. O noreply@example.com estava registado na conta de um
     # estranho e o GitHub atribuia-lhe o commit; o dominio .invalid e reservado
     # (RFC 2606) e nunca recebe e-mail, por isso ninguem o consegue verificar
-    r"noreplay@exxample\.invalid"
+    r"noreplay@exxample\.invalid|"
+    # o proprio GitHub assina como "GitHub <noreply@github.com>" o commit de merge que o
+    # CI testa num pull request e o merge feito pelo site; nao e e-mail de pessoa
+    r"^noreply@github\.com$"
 )
 
 
@@ -116,3 +119,11 @@ def test_identidade_do_commit_nao_expoe_email_pessoal():
     for email in {e.strip() for e in saida.stdout.splitlines() if e.strip()}:
         assert EMAILS_PERMITIDOS.search(email), (
             "commit assinado com %r: use o noreply do GitHub" % email)
+
+
+def test_emails_permitidos_aceita_o_github_e_recusa_pessoais():
+    """O merge do CI e do site e assinado pelo GitHub; e-mail de pessoa continua barrado."""
+    assert EMAILS_PERMITIDOS.search("noreply@github.com")
+    assert EMAILS_PERMITIDOS.search("123+fulano@users.noreply.github.com")
+    for email in ("fulano@gmail.com", "noreply@github.com.br", "x.noreply@github.com"):
+        assert not EMAILS_PERMITIDOS.search(email), email
