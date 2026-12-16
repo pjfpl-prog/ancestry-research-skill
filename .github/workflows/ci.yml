@@ -11,13 +11,22 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        # 3.9 e o minimo que o README promete; 3.12 e o que a maioria usa hoje.
-        python-version: ["3.9", "3.12"]
+        # 3.10 e o minimo que o README promete; 3.12 e o que a maioria usa hoje.
+        # Windows entra porque os utilizadores correm a skill no Windows e porque
+        # os testes do maestro passam por caminhos e finais de linha.
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.10", "3.12"]
     steps:
+      # Antes do checkout: o runner Windows converteria os ficheiros para CRLF, e
+      # os testes que leem os templates como texto (e o `export const meta` na
+      # primeira linha) passariam a ver outra coisa que nao o versionado.
+      - name: Finais de linha como no repositorio
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # test_repo_hygiene le o log completo dos commits
@@ -25,6 +34,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+
+      # Os testes do maestro de varredura correm o template JS no Node. Com CI=true
+      # (o GitHub define-a) a falta de Node FALHA em vez de saltar.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
 
       - name: Instalar dependencias
         run: |
@@ -36,7 +51,7 @@ jobs:
           pip install -r scripts/requirements-dev.txt
 
       - name: Lint
-        run: ruff check scripts tests
+        run: ruff check scripts tests templates
 
       - name: Testes
         run: pytest -q

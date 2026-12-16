@@ -88,6 +88,10 @@ e a validação de paginação do [guia DigitArq](references/01-portugal-torre-d
 Delegue lotes somente quando permitido e houver trabalho independente; cada leitor
 devolve cobertura, fileId/fólio, transcrição, confiança e candidatos. Caso contrário,
 leia localmente. [Protocolo de lotes](references/06-varredura-multiagente.md).
+Baixar é em série e ler é em paralelo: um agente baixa por vez com
+`scripts/digitarq.py download-lote` (a pausa e o orçamento ficam no programa; nunca `curl`)
+e os leitores só abrem os arquivos já baixados. O orçamento padrão é de 120 pedidos por
+rodada; antes de subir, mostre ao usuário quantas imagens e quanto tempo e pergunte.
 
 ### 4. Ler a imagem e preservar o recebido
 
@@ -137,7 +141,8 @@ Gramps ou uma visualização autorizada, use [migração e manutenção](referen
 ## Ferramentas especializadas
 
 Confira `--help` da versão instalada; saídas ficam no acervo do projeto.
-- `scripts/digitarq.py`: search, details, images e download público; não sobrescreva originais.
+- `scripts/digitarq.py`: search, details, images, download e download-lote (lote em série, com
+  pausa sorteada, orçamento e registo da pasta); não sobrescreva originais.
 - `scripts/hemeroteca_bn.py`: Hemeroteca da BN (Brasil) sem CAPTCHA: `edicoes` de um título por
   termo (frase exata só com `%20`; lista vazia é ambígua), `pdf` da edição, `paginas` pelo OCR
   embutido (declara a palavra usada), `extrair` página/recortes (declara truncamento), `dpi`.
