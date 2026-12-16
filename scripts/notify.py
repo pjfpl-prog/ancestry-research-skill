@@ -14,7 +14,7 @@ CREDENCIAIS: lidas EXCLUSIVAMENTE de variaveis de ambiente. Nunca hardcode.
 Exemplos de uso (CLI):
     python notify.py msg "Varredura do livro {GUID} concluida: 3 achados"
     python notify.py file ./recorte_folio_12.jpg --caption "Casamento [?] folio 12"
-    python notify.py file ./arvore.ged --caption "GEDCOM extraido (getmyancestors)"
+    python notify.py file ./arvore.ged --caption "GEDCOM exportado"
 
 Como definir as variaveis (sem deixar segredo no codigo/historico):
     # Linux/macOS (bash)

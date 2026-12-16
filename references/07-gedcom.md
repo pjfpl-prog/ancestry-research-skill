@@ -1,7 +1,8 @@
 # GEDCOM — auditar e usar a árvore extraída
 
-Depois de extrair a sua árvore do FamilySearch com `getmyancestors`
-(ver [`02-familysearch.md`](02-familysearch.md), §5) você fica com um ficheiro
+Depois de exportar a sua árvore do FamilySearch por um programa certificado
+(ver [`02-familysearch.md`](02-familysearch.md), §5), ou de a montar no seu programa de
+genealogia, você fica com um ficheiro
 **`.ged`** (GEDCOM). É o formato-padrão de troca de genealogia desde os anos 80 e
 quase todo software lê e escreve (Gramps, Ancestry, Family Tree Maker, etc.).
 
