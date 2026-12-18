@@ -41,7 +41,7 @@ export const meta = {
  * -------------------------------------------------------------------------
  */
 
-const VERSAO = 1
+const VERSAO = 2
 const FASES = ['Listar', 'Baixar', 'Ler', 'Consolidar']
 const ESTADOS_DOWNLOAD = ['ok', 'cache', 'falhou', 'pendente']
 const ESTADOS_PAGINA = ['lida', 'sem_assento', 'ilegivel', 'precisa_realce', 'falha_arquivo']
@@ -70,13 +70,14 @@ const ESQUEMAS = {
   lista: {
     type: 'object',
     properties: {
+      guid: TEXTO,
       fromIndex: INTEIRO,
       total: INTEIRO,
       returned: INTEIRO,
       ids: { type: 'array', items: TEXTO },
       conferencia: TEXTO,
     },
-    required: ['fromIndex', 'total', 'returned', 'ids', 'conferencia'],
+    required: ['guid', 'fromIndex', 'total', 'returned', 'ids', 'conferencia'],
   },
   retornoDownload: {
     type: 'object',
@@ -92,8 +93,12 @@ const ESQUEMAS = {
         type: 'array',
         items: {
           type: 'object',
-          properties: { id: TEXTO, estado: { type: 'string', enum: ESTADOS_DOWNLOAD } },
-          required: ['id', 'estado'],
+          properties: {
+            id: TEXTO,
+            estado: { type: 'string', enum: ESTADOS_DOWNLOAD },
+            tentativas: INTEIRO,
+          },
+          required: ['id', 'estado', 'tentativas'],
         },
       },
     },
@@ -153,7 +158,7 @@ const ESQUEMAS = {
     type: 'object',
     properties: {
       versao: INTEIRO,
-      guid: TEXTO_OU_NULO,
+      guid: TEXTO,
       janela: { type: 'object' },
       orcamento: { type: 'object' },
       parada: { type: ['object', 'null'] },
@@ -266,7 +271,9 @@ function textoAlvo(v, nome, obrigatorio) {
     if (obrigatorio) falha('alvo.' + nome + ' e obrigatorio')
     return null
   }
-  if (typeof v !== 'string' || v.length > 120 || (obrigatorio && v.length < 1) ||
+  // Comprimento em code points, como o len() do Python: em unidades UTF-16 um
+  // caractere fora do plano basico contava 2 e os dois maestros divergiam.
+  if (typeof v !== 'string' || Array.from(v).length > 120 || (obrigatorio && v.length < 1) ||
     !semControle(v)) {
     falha('alvo.' + nome + ' invalido')
   }
@@ -296,13 +303,19 @@ function validarArgs(args) {
   const temLista = args.lista !== undefined && args.lista !== null
   const temGuid = args.guid !== undefined && args.guid !== null
   if (!temLista && !temGuid) falha('args precisa de guid ou de lista')
-  const guid = temGuid ? guidValido(args.guid) : null
+  let guid = temGuid ? guidValido(args.guid) : null
   let inicio
   let quantos
   if (temLista) {
     if (!ehObjeto(args.lista) || !Array.isArray(args.lista.ids)) {
       falha('args.lista tem de ser o objeto de images --json')
     }
+    if (args.lista.guid === undefined || args.lista.guid === null) {
+      falha('lista sem guid: gere-a com o digitarq.py atual (images --json)')
+    }
+    const guidLista = guidValido(args.lista.guid)
+    if (temGuid && guid !== guidLista) falha('guid difere do guid da lista')
+    guid = guidLista
     inicio = inteiro(args.lista.fromIndex, 'lista.fromIndex', 0, Number.MAX_SAFE_INTEGER)
     quantos = inteiro(args.lista.ids.length, 'lista.ids', 0, 500)
     if (args.inicio !== undefined && args.inicio !== inicio) falha('inicio difere da lista')
@@ -338,9 +351,8 @@ function validarArgs(args) {
   }
 }
 
-/** FNV-1a de 32 bits sobre os ids unidos por virgula (igual ao digitarq.py). */
-function conferenciaIds(ids) {
-  const s = ids.join(',')
+/** FNV-1a de 32 bits sobre um texto ASCII (igual ao digitarq.py). */
+function fnv1a32(s) {
   let h = 0x811c9dc5
   for (let i = 0; i < s.length; i++) {
     h ^= s.charCodeAt(i)
@@ -350,11 +362,24 @@ function conferenciaIds(ids) {
 }
 
 /**
+ * Conferencia da lista (igual ao digitarq.py): FNV-1a de "GUID|inicio|total|ids".
+ * Prende a lista ao livro, a janela e ao total, e nao so aos ids.
+ */
+function conferenciaLista(guid, inicio, total, ids) {
+  return fnv1a32(guid + '|' + inicio + '|' + total + '|' + ids.join(','))
+}
+
+/**
  * Confere a lista que um agente (ou o operador) copiou de images --json. A
- * conferencia FNV apanha um digito trocado, que contagem e unicidade nao apanham.
+ * conferencia FNV apanha um digito trocado, que contagem e unicidade nao apanham,
+ * e tambem a lista de outro livro ou um total alterado.
  */
 function validarLista(obj, cfg) {
   if (!ehObjeto(obj)) falha('lista tem de ser objeto')
+  if (obj.guid === undefined || obj.guid === null) {
+    falha('lista sem guid: gere-a com o digitarq.py atual (images --json)')
+  }
+  if (obj.guid !== cfg.guid) falha('lista e de outro livro: guid difere do pedido')
   const inicio = inteiro(obj.fromIndex, 'lista.fromIndex', 0, Number.MAX_SAFE_INTEGER)
   if (inicio !== cfg.inicio) falha('lista.fromIndex difere do inicio pedido')
   const total = inteiro(obj.total, 'lista.total', 0, Number.MAX_SAFE_INTEGER)
@@ -368,8 +393,8 @@ function validarLista(obj, cfg) {
     falha('lista com ' + ids.length + ' ids; esperados ' + esperado)
   }
   if (new Set(ids).size !== ids.length) falha('lista com id repetido')
-  if (obj.conferencia !== conferenciaIds(ids)) {
-    falha('conferencia da lista nao bate: algum id foi copiado errado')
+  if (obj.conferencia !== conferenciaLista(cfg.guid, inicio, total, ids)) {
+    falha('conferencia da lista nao bate: algum valor foi copiado errado')
   }
   return { inicio, total, ids, conferencia: obj.conferencia }
 }
@@ -410,9 +435,9 @@ function montarInstrucaoListagem(cfg) {
     cmd,
     '',
     'O comando imprime um objeto JSON. Devolva desse objeto, sem alterar nenhum valor, os',
-    'campos fromIndex, total, returned, ids e conferencia. Devolva-os mesmo que o codigo de',
-    'saida seja diferente de zero. Se nao houver JSON, devolva fromIndex ' + cfg.inicio +
-      ', total 0, returned 0, ids vazio e conferencia vazia.',
+    'campos guid, fromIndex, total, returned, ids e conferencia. Devolva-os mesmo que o',
+    'codigo de saida seja diferente de zero. Se nao houver JSON, devolva guid "' + cfg.guid +
+      '", fromIndex ' + cfg.inicio + ', total 0, returned 0, ids vazio e conferencia vazia.',
   ].join('\n')
 }
 
@@ -429,9 +454,10 @@ function montarInstrucaoDownload(cfg, ids, concedido) {
     '',
     'O programa faz sozinho a pausa entre pedidos, o orcamento e a validacao das imagens:',
     'nao acrescente pausas nem baixe nada por outro meio. Ele imprime um unico objeto JSON',
-    'no stdout. Devolva esse objeto tal como saiu, mesmo que o codigo de saida seja diferente',
-    'de zero (10, 11 e 12 sao desfechos previstos). Se nao houver JSON, devolva pedidos ' +
-      concedido + ', itens vazio, parada "erro", sinalServidor null e codigo 1.',
+    'no stdout. Devolva esse objeto tal como saiu, com id, estado e tentativas de cada item,',
+    'mesmo que o codigo de saida seja diferente de zero (10, 11 e 12 sao desfechos',
+    'previstos). Se nao houver JSON, devolva pedidos ' + concedido +
+      ', itens vazio, parada "erro", sinalServidor null e codigo 1.',
   ].join('\n')
 }
 
@@ -483,13 +509,21 @@ function tentarId(v) {
 
 /**
  * Retorno do baixador. Invalido (nao e objeto, pedidos fora de 0..concedido,
- * item fora do lote, estado desconhecido, id faltando ou repetido) da
- * valido=false e debito igual a concessao inteira: assim a soma nunca passa do
- * teto da rodada, e o maestro nao despacha mais downloads.
+ * item fora do lote, estado desconhecido, id faltando ou repetido, ou numeros
+ * que o programa nao produz: pedidos diferente da soma das tentativas, item ok
+ * sem tentativa, item cache com tentativa) da valido=false e debito igual a
+ * concessao inteira: assim a soma nunca passa do teto da rodada, e o maestro nao
+ * despacha mais downloads. Um agente que relatasse "0 pedidos" com tudo baixado
+ * deixaria de debitar o orcamento.
+ *
+ * `fatal` traz a parada do programa que encerra a rodada sem ser sinal do
+ * servidor: "interrompido" (saida 130) ou "erro" (saida 1, como disco cheio no
+ * meio do lote). Antes o maestro seguia para o lote seguinte nesses casos.
  */
 function validarRetornoDownload(ret, idsLote, concedido) {
   const invalido = {
-    ok: [], falhou: idsLote.slice(), pendente: [], pedidos: concedido, sinal: null, valido: false,
+    ok: [], falhou: idsLote.slice(), pendente: [], pedidos: concedido, sinal: null,
+    fatal: null, valido: false,
   }
   if (!ehObjeto(ret)) return invalido
   const ped = ret.pedidos
@@ -497,27 +531,40 @@ function validarRetornoDownload(ret, idsLote, concedido) {
     return invalido
   }
   if (!Array.isArray(ret.itens)) return invalido
-  const estadoDe = {}
+  const estadoDe = Object.create(null)
+  let somaTentativas = 0
   for (const item of ret.itens) {
     if (!ehObjeto(item)) return invalido
     const id = tentarId(item.id)
     if (id === null || idsLote.indexOf(id) < 0 || estadoDe[id] !== undefined) return invalido
     if (ESTADOS_DOWNLOAD.indexOf(item.estado) < 0) return invalido
+    const tent = item.tentativas
+    if (typeof tent !== 'number' || !Number.isSafeInteger(tent) || tent < 0 || tent > 3) {
+      return invalido
+    }
+    if (item.estado === 'ok' && tent < 1) return invalido
+    if (item.estado === 'cache' && tent !== 0) return invalido
+    somaTentativas += tent
     estadoDe[id] = item.estado
   }
   if (Object.keys(estadoDe).length !== idsLote.length) return invalido
+  if (somaTentativas !== ped) return invalido
   const sinalBruto = ret.sinalServidor
   if (sinalBruto !== null && sinalBruto !== undefined && typeof sinalBruto !== 'string') {
     return invalido
   }
   let sinal = sinalBruto ? sinalBruto : null
   if (!sinal && ret.parada === 'servidor') sinal = 'servidor'
+  let fatal = null
+  if (ret.parada === 'interrompido' || ret.codigo === 130) fatal = 'interrompido'
+  else if (ret.parada === 'erro' || ret.codigo === 1) fatal = 'erro'
   return {
     ok: idsLote.filter((id) => estadoDe[id] === 'ok' || estadoDe[id] === 'cache'),
     falhou: idsLote.filter((id) => estadoDe[id] === 'falhou'),
     pendente: idsLote.filter((id) => estadoDe[id] === 'pendente'),
     pedidos: ped,
     sinal,
+    fatal,
     valido: true,
   }
 }
@@ -542,8 +589,10 @@ function normalizarPessoa(p) {
   }
 }
 
+/** Assento normalizado, ou null. Sem transcricao nao ha achado (references/06). */
 function normalizarAssento(a) {
   if (!ehObjeto(a) || !Array.isArray(a.pessoas)) return null
+  if (typeof a.transcricao !== 'string' || aparar(a.transcricao) === '') return null
   const pessoas = []
   for (const p of a.pessoas) {
     const n = normalizarPessoa(p)
@@ -572,6 +621,11 @@ function normalizarPagina(p, id) {
   if (!Array.isArray(assentosBrutos)) return 'pagina ' + id + ': assentos nao e vetor'
   if (p.estado === 'lida' && assentosBrutos.length === 0) {
     return 'pagina ' + id + ': lida sem assentos'
+  }
+  // So pagina lida tem assento: um assento numa pagina sem_assento, ilegivel ou
+  // com falha iria para o ranking como se a pagina tivesse sido lida.
+  if (p.estado !== 'lida' && assentosBrutos.length > 0) {
+    return 'pagina ' + id + ': estado ' + p.estado + ' com assentos'
   }
   const assentos = []
   for (const a of assentosBrutos) {
@@ -618,7 +672,10 @@ function validarRetornoLeitor(ret, idsLote) {
       continue
     }
     if (porId[id] !== undefined) {
-      problemas.push('pagina ' + id + ' repetida; ficou a primeira')
+      // Repetida: nenhuma das versoes vale (a segunda podia trazer o achado que a
+      // primeira nao tinha). O id vai para semRetorno e a pagina e relida.
+      if (porId[id] !== null) problemas.push('pagina ' + id + ' repetida; vai para semRetorno')
+      porId[id] = null
       continue
     }
     const n = normalizarPagina(p, id)
@@ -691,21 +748,18 @@ const NOTA_HOMONIMO = 'possivel homonimo (nome repetido, naturalidade divergente
  * divergentes. Disciplina em references/00-metodologia.md secao 6.
  */
 function markHomonyms(assentos) {
-  const porNome = {}
-  const ordem = []
+  // Map, e nao {}: num objeto comum o nome "constructor" ou "toString" achava a
+  // propriedade herdada e o .push rebentava a consolidacao no fim da rodada.
+  const porNome = new Map()
   for (const a of assentos) {
     for (const p of a.pessoas) {
       const chave = norm(p.nome)
       if (!chave) continue
-      if (porNome[chave] === undefined) {
-        porNome[chave] = []
-        ordem.push(chave)
-      }
-      porNome[chave].push({ assento: a, pessoa: p })
+      if (!porNome.has(chave)) porNome.set(chave, [])
+      porNome.get(chave).push({ assento: a, pessoa: p })
     }
   }
-  for (const chave of ordem) {
-    const occ = porNome[chave]
+  for (const occ of porNome.values()) {
     if (occ.length < 2) continue
     const nat = new Set(occ.map((o) => norm(o.pessoa.naturalidade)).filter((x) => x))
     if (nat.size < 2) continue
@@ -876,6 +930,10 @@ async function maestro(h) {
         problemas.push('lote ' + i + ': retorno do baixador invalido; downloads suspensos')
       } else if (d.sinal) {
         estado.parada = { motivo: 'servidor', sinal: d.sinal, lote: i }
+      } else if (d.fatal) {
+        estado.parada = { motivo: d.fatal, sinal: null, lote: i }
+        problemas.push('lote ' + i + ': o programa saiu com parada "' + d.fatal +
+          '"; downloads suspensos')
       }
       const ramos = [() => ler(i, d.ok)]
       if (k + 1 < bloco.length) ramos.push(() => cadeia(bloco, k + 1))
@@ -895,17 +953,30 @@ async function maestro(h) {
   lista.ids.forEach((id, n) => { ordem[id] = n })
   paginas.sort((a, b) => ordem[a.fileId] - ordem[b.fileId])
   const assentos = markHomonyms(achatar(paginas))
+  // achatar copia os assentos; a nota de homonimo volta para os de `paginas`,
+  // senao some de toda a saida quando o assento nao entra nos candidatos.
+  let k = 0
+  for (const p of paginas) {
+    for (const a of p.assentos) {
+      a.notas = assentos[k].notas
+      k++
+    }
+  }
   const fim = lista.inicio + lista.ids.length
   const cobreLivro = lista.inicio === 0 && fim >= lista.total
   const cobertura = coverageSummary(paginas, lista.ids,
     { falhaDownload, naoDespachadas, janelaCobreLivro: cobreLivro })
+  // A proxima rodada comeca na primeira imagem que nao foi baixada nesta: nao
+  // despachada OU que falhou no download (a do 403 que parou a rodada, por
+  // exemplo). Pagina sem retorno ou a pedir realce e do coordenador, nao da janela.
   let proximoInicio = null
-  const primeiroFalta = lista.ids.findIndex((id) => naoDespachadas.indexOf(id) >= 0)
+  const primeiroFalta = lista.ids.findIndex((id) =>
+    naoDespachadas.indexOf(id) >= 0 || falhaDownload.indexOf(id) >= 0)
   if (primeiroFalta >= 0) proximoInicio = lista.inicio + primeiroFalta
   else if (fim < lista.total) proximoInicio = fim
-  if (naoDespachadas.length) {
-    log(naoDespachadas.length + ' imagens ficaram por baixar nesta rodada; proximoInicio ' +
-      (proximoInicio === null ? 'nenhum' : proximoInicio))
+  if (naoDespachadas.length || falhaDownload.length) {
+    log((naoDespachadas.length + falhaDownload.length) + ' imagens ficaram por baixar ' +
+      'nesta rodada; proximoInicio ' + (proximoInicio === null ? 'nenhum' : proximoInicio))
   }
   return {
     versao: VERSAO,

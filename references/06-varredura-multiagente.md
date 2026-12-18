@@ -96,10 +96,12 @@ python scripts/digitarq.py details "{GUID}"
 python scripts/digitarq.py images "{GUID}" --start 0 --max 120 --json
 ```
 
-O `images --json` traz `fromIndex`, `total`, `returned`, `results` (com `id` e `name`) e,
-quando todos os ids são numéricos, `ids` (texto) e `conferencia` (`fnv1a32:` + 8
-hexadecimais). O maestro recalcula a conferência e recusa a lista **antes de qualquer
-download** se um dígito tiver sido trocado na cópia. O `name` costuma conter número de
+O `images --json` traz `guid`, `fromIndex`, `total`, `returned`, `results` (com `id` e
+`name`) e, quando todos os ids são numéricos, `ids` (texto) e `conferencia` (`fnv1a32:` + 8
+hexadecimais, calculada sobre `GUID|fromIndex|total|ids`). O maestro recalcula a
+conferência e recusa a lista **antes de qualquer download** se um dígito tiver sido trocado
+na cópia, se o `total` mudou, ou se a lista é de **outro livro** (outro GUID): sem isso, as
+imagens de um livro ficariam citadas como prova de outro. O `name` costuma conter número de
 fólio ou ordem de captura — guarde-o, ajuda no §7.
 
 ### 3.2 Recortar o intervalo antes de varrer
@@ -129,7 +131,8 @@ O DigitArq é serviço público. As regras abaixo existem para **não sobrecarre
 serviço**, e moram no programa, não na boa vontade do agente:
 
 - **Um baixando por vez.** Na varredura só o `download-lote` baixa; nunca outro programa nem
-  cliente. Os leitores não têm rede.
+  cliente. Os leitores não recebem comando nem endereço; com o agente `leitor-folios`
+  (Claude Code), também não têm ferramenta de rede (§4B).
 - **Pausa sorteada de 1 a 6 s** antes de cada pedido de imagem, inclusive o primeiro,
   dentro do programa. Depois de o servidor pedir calma (429, ou 503 com `Retry-After`) a
   faixa passa a 2 a 12 s até ao fim do processo.
@@ -142,14 +145,21 @@ serviço**, e moram no programa, não na boa vontade do agente:
 - **Parar em 403, 429 repetido e espera longa.** `Retry-After` até 120 s é respeitado;
   acima disso, ou 403, o programa para na hora (saída 12). Qualquer 429 já marca
   `sinalServidor`, e o maestro não despacha o lote seguinte. Três pedidos seguidos sem
-  imagem válida também param: um servidor em pane recebe no máximo 3 pedidos por processo.
+  imagem válida também param: um servidor em pane recebe no máximo 3 pedidos seguidos.
+- **Interrupção e erro também param.** Se o programa sai com `parada` `interrompido`
+  (saída 130) ou `erro` (saída 1, por exemplo disco cheio no meio do lote), o maestro não
+  despacha mais downloads; a parada fica no resultado com esse motivo.
+- **Redirecionamento não é seguido.** Um 3xx seria um segundo pedido sem pausa e fora do
+  orçamento: o programa trata-o como falha daquela imagem.
 - **Não rode duas varreduras ao mesmo tempo.** Não há trava entre processos: duas
   execuções dobram a carga e podem perder atualizações do registo da pasta.
 - **Pasta fora do OneDrive** e de qualquer pasta sincronizada (Dropbox, Google Drive,
   iCloud): o sincronizador mexe no ficheiro no meio da escrita.
 
-Os pedidos de metadados (1 `search`, 1 `details`, 1 `images` por rodada) ficam fora do
-orçamento, com pausa fixa de 0,5 s, e acontecem antes do primeiro download.
+Os pedidos de metadados ficam fora do orçamento e acontecem antes do primeiro download: a
+listagem de uma janela de até 500 imagens é 1 pedido por rodada; `search` e `details`, se o
+operador os rodar, são 1 pedido por página de resultados. A pausa entre eles é a do
+`--delay` (0,5 s por omissão).
 
 ---
 
@@ -167,8 +177,15 @@ Regras: roda **uma única vez**, com tempo limite de 10 minutos; devolve o JSON 
 mesmo com saída diferente de zero (10, 11 e 12 são desfechos previstos); não acrescenta
 pausas, não repete o comando e não baixa nada por outro meio. O programa:
 
-- só aceita JPEG, só grava resposta HTTP 200 inteira (assinatura, `Content-Length`, fim em
-  `FF D9`), com teto de 64 MiB e 120 s por imagem;
+- só aceita JPEG, só grava resposta HTTP 200 inteira (assinatura, `Content-Length` quando
+  vem sem `Content-Encoding`, fim em `FF D9` e, com o Pillow instalado, a imagem
+  decodificada inteira), sem seguir redirecionamento, com teto de 64 MiB e 120 s por
+  imagem. Os 120 s são conferidos a cada bloco recebido, não são um prazo global: se o
+  comando passar dos 10 minutos e for morto, não sai JSON, o maestro debita a concessão
+  inteira e suspende a rodada. O resultado diz em `validacaoJpeg` se o JPEG foi
+  decodificado ou conferido só pelos marcadores;
+- nunca substitui ficheiro: se o destino aparecer durante o download (outro processo), a
+  imagem fica `falhou` e o ficheiro alheio fica intacto;
 - regista cada ficheiro em `<pasta>/.digitarq-lote.json` (bytes, sha256, tipo, tentativas,
   início e fim, e os eventos do servidor com o `Retry-After` cru) **antes** de o publicar;
 - só reaproveita (`cache`) o que o registo confere por tamanho e sha256; ficheiro sem
@@ -208,18 +225,23 @@ Regras do leitor (inegociáveis):
 
 Os dois maestros repetem este contrato como `ESQUEMAS`; um teste exige que sejam iguais.
 
-**Lista** (de `images --json`): `{fromIndex, total, returned, ids: ["117", ...], conferencia}`.
+**Lista** (de `images --json`):
+`{guid, fromIndex, total, returned, ids: ["117", ...], conferencia}`.
 
 **Retorno do baixador** (o JSON do `download-lote`):
 
 ```json
-{ "versao": 1, "pedidos": 12, "orcamento": 36, "parada": null, "sinalServidor": null,
+{ "versao": 1, "pedidos": 1, "orcamento": 36, "parada": null, "sinalServidor": null,
   "erro": null, "codigo": 0,
-  "itens": [ { "id": "117", "estado": "ok" }, { "id": "118", "estado": "cache" } ] }
+  "itens": [ { "id": "117", "estado": "ok", "tentativas": 1 },
+             { "id": "118", "estado": "cache", "tentativas": 0 } ] }
 ```
 
 `estado` é `ok`, `cache`, `falhou` ou `pendente`. `parada` é `null`, `orcamento`,
-`servidor`, `erro` ou `interrompido`.
+`servidor`, `erro` ou `interrompido`. O maestro confere os números que o programa produz:
+`pedidos` igual à soma das `tentativas`, item `ok` com pelo menos 1 tentativa e item
+`cache` com 0. Um retorno fora disso (por exemplo "0 pedidos" com tudo baixado) é
+inválido: debita a concessão inteira e suspende os downloads.
 
 **Retorno do leitor**: um registo por **página**, com os assentos dentro; `fileId` é texto.
 
@@ -243,9 +265,12 @@ Os dois maestros repetem este contrato como `ESQUEMAS`; um teste exige que sejam
 ```
 
 `estado` da página: `lida` (há assentos), `sem_assento` (branco, capa, guarda, índice),
-`ilegivel`, `precisa_realce`, `falha_arquivo` (o ficheiro não abriu). Página malformada,
-id fora do lote ou página repetida não derrubam o lote: o id fica em `semRetorno` e o
-problema é anotado.
+`ilegivel`, `precisa_realce`, `falha_arquivo` (o ficheiro não abriu). Só página `lida` tem
+assentos, e todo assento tem `transcricao` não vazia. Página malformada (inclusive assento
+sem transcrição, ou assento numa página que não é `lida`), id fora do lote ou página
+repetida não derrubam o lote: o id fica em `semRetorno`, o problema é anotado e a página é
+relida. Na página repetida nenhuma das versões vale, porque a segunda podia trazer o achado
+que a primeira não tinha.
 
 **Resultado final** do maestro:
 
@@ -316,8 +341,11 @@ O maestro já junta as páginas, marca homónimos e ranqueia. O coordenador rev�
 - **Reuso só do que o programa registou.** O `download-lote` só reaproveita ficheiro que o
   registo da pasta confere por tamanho e sha256. Ficheiro posto à mão na pasta, ou
   alterado depois, não é adotado: mova-o ou use outra pasta.
-- **Retomar.** A rodada seguinte usa `inicio: proximoInicio`. Refazer um lote é rodar a
-  subjanela dele: o que já está no disco sai do cache com zero pedidos. As leituras não
+- **Retomar.** A rodada seguinte usa `inicio: proximoInicio`, que aponta a primeira imagem
+  não baixada nesta rodada: não despachada **ou** que falhou no download (a do 403 que
+  parou a rodada, por exemplo). Páginas em `semRetorno`, `precisaRealce` ou `falhaArquivo`
+  são do coordenador, não da janela. Refazer um lote é rodar a subjanela dele: o que já
+  está no disco sai do cache com zero pedidos. As leituras não
   ficam em disco (o maestro não tem disco); quem grava o resultado é o operador.
 
 ---

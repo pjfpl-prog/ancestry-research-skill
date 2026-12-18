@@ -29,7 +29,7 @@ Diferencas para o irmao JS, isoladas na chamada de `agent`/`parallel`:
 import json
 import unicodedata
 
-VERSAO = 1
+VERSAO = 2
 FASES = ["Listar", "Baixar", "Ler", "Consolidar"]
 ESTADOS_DOWNLOAD = ["ok", "cache", "falhou", "pendente"]
 ESTADOS_PAGINA = ["lida", "sem_assento", "ilegivel", "precisa_realce", "falha_arquivo"]
@@ -56,13 +56,14 @@ ESQUEMAS = {
     "lista": {
         "type": "object",
         "properties": {
+            "guid": _TEXTO,
             "fromIndex": _INTEIRO,
             "total": _INTEIRO,
             "returned": _INTEIRO,
             "ids": {"type": "array", "items": _TEXTO},
             "conferencia": _TEXTO,
         },
-        "required": ["fromIndex", "total", "returned", "ids", "conferencia"],
+        "required": ["guid", "fromIndex", "total", "returned", "ids", "conferencia"],
     },
     "retornoDownload": {
         "type": "object",
@@ -79,8 +80,9 @@ ESQUEMAS = {
                 "items": {
                     "type": "object",
                     "properties": {"id": _TEXTO,
-                                   "estado": {"type": "string", "enum": ESTADOS_DOWNLOAD}},
-                    "required": ["id", "estado"],
+                                   "estado": {"type": "string", "enum": ESTADOS_DOWNLOAD},
+                                   "tentativas": _INTEIRO},
+                    "required": ["id", "estado", "tentativas"],
                 },
             },
         },
@@ -140,7 +142,7 @@ ESQUEMAS = {
         "type": "object",
         "properties": {
             "versao": _INTEIRO,
-            "guid": _TEXTO_OU_NULO,
+            "guid": _TEXTO,
             "janela": {"type": "object"},
             "orcamento": {"type": "object"},
             "parada": {"type": ["object", "null"]},
@@ -178,6 +180,11 @@ def _como_inteiro(v):
             and v.is_integer() and abs(v) <= MAX_SEGURO:
         return int(v)
     return None
+
+
+def _mesmo_inteiro(v, n):
+    """True so se v e o numero n (bool nunca e), como `v === n` no JS."""
+    return _como_inteiro(v) == n and not isinstance(v, bool)
 
 
 def inteiro(v, nome, minimo, maximo):
@@ -308,11 +315,18 @@ def validar_args(args):
         lista = args["lista"]
         if not eh_objeto(lista) or not isinstance(lista.get("ids"), list):
             falha("args.lista tem de ser o objeto de images --json")
+        if lista.get("guid") is None:
+            falha("lista sem guid: gere-a com o digitarq.py atual (images --json)")
+        guid_lista = guid_valido(lista["guid"])
+        if tem_guid and guid != guid_lista:
+            falha("guid difere do guid da lista")
+        guid = guid_lista
         inicio = inteiro(lista.get("fromIndex"), "lista.fromIndex", 0, MAX_SEGURO)
         quantos = inteiro(len(lista["ids"]), "lista.ids", 0, 500)
-        if "inicio" in args and args["inicio"] != inicio:
+        # Comparacao estrita, como o === do JS: em Python False == 0 e True == 1.
+        if "inicio" in args and not _mesmo_inteiro(args["inicio"], inicio):
             falha("inicio difere da lista")
-        if "quantos" in args and args["quantos"] != quantos:
+        if "quantos" in args and not _mesmo_inteiro(args["quantos"], quantos):
             falha("quantos difere da lista")
     else:
         inicio = inteiro(args["inicio"], "inicio", 0, MAX_SEGURO) if "inicio" in args else 0
@@ -343,18 +357,27 @@ def validar_args(args):
     }
 
 
-def conferencia_ids(ids):
-    """FNV-1a de 32 bits sobre os ids unidos por virgula (igual ao digitarq.py)."""
+def fnv1a32(s):
+    """FNV-1a de 32 bits sobre um texto ASCII (igual ao digitarq.py)."""
     h = 0x811C9DC5
-    for c in ",".join(ids):
+    for c in s:
         h ^= ord(c) & 0xFFFF
         h = (h * 16777619) & 0xFFFFFFFF
     return "fnv1a32:%08x" % h
 
 
+def conferencia_lista(guid, inicio, total, ids):
+    """FNV-1a de "GUID|inicio|total|ids" (igual ao digitarq.py e ao irmao JS)."""
+    return fnv1a32("%s|%d|%d|%s" % (guid, inicio, total, ",".join(ids)))
+
+
 def validar_lista(obj, cfg):
     if not eh_objeto(obj):
         falha("lista tem de ser objeto")
+    if obj.get("guid") is None:
+        falha("lista sem guid: gere-a com o digitarq.py atual (images --json)")
+    if obj["guid"] != cfg["guid"]:
+        falha("lista e de outro livro: guid difere do pedido")
     inicio = inteiro(obj.get("fromIndex"), "lista.fromIndex", 0, MAX_SEGURO)
     if inicio != cfg["inicio"]:
         falha("lista.fromIndex difere do inicio pedido")
@@ -369,8 +392,8 @@ def validar_lista(obj, cfg):
         falha("lista com %d ids; esperados %d" % (len(ids), esperado))
     if len(set(ids)) != len(ids):
         falha("lista com id repetido")
-    if obj.get("conferencia") != conferencia_ids(ids):
-        falha("conferencia da lista nao bate: algum id foi copiado errado")
+    if obj.get("conferencia") != conferencia_lista(cfg["guid"], inicio, total, ids):
+        falha("conferencia da lista nao bate: algum valor foi copiado errado")
     return {"inicio": inicio, "total": total, "ids": ids, "conferencia": obj["conferencia"]}
 
 
@@ -406,9 +429,10 @@ def montar_instrucao_listagem(cfg):
         cmd,
         "",
         "O comando imprime um objeto JSON. Devolva desse objeto, sem alterar nenhum valor, os",
-        "campos fromIndex, total, returned, ids e conferencia. Devolva-os mesmo que o codigo de",
-        "saida seja diferente de zero. Se nao houver JSON, devolva fromIndex %d" % cfg["inicio"]
-        + ", total 0, returned 0, ids vazio e conferencia vazia.",
+        "campos guid, fromIndex, total, returned, ids e conferencia. Devolva-os mesmo que o",
+        'codigo de saida seja diferente de zero. Se nao houver JSON, devolva guid "%s", '
+        "fromIndex %d, total 0, returned 0, ids vazio e conferencia vazia."
+        % (cfg["guid"], cfg["inicio"]),
     ])
 
 
@@ -425,9 +449,10 @@ def montar_instrucao_download(cfg, ids, concedido):
         "",
         "O programa faz sozinho a pausa entre pedidos, o orcamento e a validacao das imagens:",
         "nao acrescente pausas nem baixe nada por outro meio. Ele imprime um unico objeto JSON",
-        "no stdout. Devolva esse objeto tal como saiu, mesmo que o codigo de saida seja diferente",
-        "de zero (10, 11 e 12 sao desfechos previstos). Se nao houver JSON, devolva pedidos %d"
-        % concedido + ', itens vazio, parada "erro", sinalServidor null e codigo 1.',
+        "no stdout. Devolva esse objeto tal como saiu, com id, estado e tentativas de cada item,",
+        "mesmo que o codigo de saida seja diferente de zero (10, 11 e 12 sao desfechos",
+        "previstos). Se nao houver JSON, devolva pedidos %d" % concedido
+        + ', itens vazio, parada "erro", sinalServidor null e codigo 1.',
     ])
 
 
@@ -480,8 +505,9 @@ def _tentar_id(v):
 
 
 def validar_retorno_download(ret, ids_lote, concedido):
+    """Mesmas regras do irmao JS: invariantes das tentativas e parada `fatal`."""
     invalido = {"ok": [], "falhou": list(ids_lote), "pendente": [], "pedidos": concedido,
-                "sinal": None, "valido": False}
+                "sinal": None, "fatal": None, "valido": False}
     if not eh_objeto(ret):
         return invalido
     ped = _como_inteiro(ret.get("pedidos"))
@@ -490,6 +516,7 @@ def validar_retorno_download(ret, ids_lote, concedido):
     if not isinstance(ret.get("itens"), list):
         return invalido
     estado_de = {}
+    soma_tentativas = 0
     for item in ret["itens"]:
         if not eh_objeto(item):
             return invalido
@@ -498,8 +525,18 @@ def validar_retorno_download(ret, ids_lote, concedido):
             return invalido
         if item.get("estado") not in ESTADOS_DOWNLOAD:
             return invalido
+        tent = _como_inteiro(item.get("tentativas"))
+        if tent is None or tent < 0 or tent > 3:
+            return invalido
+        if item["estado"] == "ok" and tent < 1:
+            return invalido
+        if item["estado"] == "cache" and tent != 0:
+            return invalido
+        soma_tentativas += tent
         estado_de[ident] = item["estado"]
     if len(estado_de) != len(ids_lote):
+        return invalido
+    if soma_tentativas != ped:
         return invalido
     sinal_bruto = ret.get("sinalServidor")
     if sinal_bruto is not None and not isinstance(sinal_bruto, str):
@@ -507,12 +544,19 @@ def validar_retorno_download(ret, ids_lote, concedido):
     sinal = sinal_bruto if sinal_bruto else None
     if not sinal and ret.get("parada") == "servidor":
         sinal = "servidor"
+    codigo = _como_inteiro(ret.get("codigo"))
+    fatal = None
+    if ret.get("parada") == "interrompido" or codigo == 130:
+        fatal = "interrompido"
+    elif ret.get("parada") == "erro" or codigo == 1:
+        fatal = "erro"
     return {
         "ok": [i for i in ids_lote if estado_de[i] in ("ok", "cache")],
         "falhou": [i for i in ids_lote if estado_de[i] == "falhou"],
         "pendente": [i for i in ids_lote if estado_de[i] == "pendente"],
         "pedidos": ped,
         "sinal": sinal,
+        "fatal": fatal,
         "valido": True,
     }
 
@@ -539,7 +583,10 @@ def _normalizar_pessoa(p):
 
 
 def _normalizar_assento(a):
+    """Assento normalizado, ou None. Sem transcricao nao ha achado (references/06)."""
     if not eh_objeto(a) or not isinstance(a.get("pessoas"), list):
+        return None
+    if not isinstance(a.get("transcricao"), str) or a["transcricao"].strip(ESPACOS) == "":
         return None
     pessoas = []
     for p in a["pessoas"]:
@@ -570,6 +617,8 @@ def _normalizar_pagina(p, ident):
         return "pagina %s: assentos nao e vetor" % ident
     if p["estado"] == "lida" and not brutos:
         return "pagina %s: lida sem assentos" % ident
+    if p["estado"] != "lida" and brutos:
+        return "pagina %s: estado %s com assentos" % (ident, p["estado"])
     assentos = []
     for a in brutos:
         n = _normalizar_assento(a)
@@ -610,7 +659,9 @@ def validar_retorno_leitor(ret, ids_lote):
             fora_do_lote.append(ident)
             continue
         if ident in por_id:
-            problemas.append("pagina %s repetida; ficou a primeira" % ident)
+            if por_id[ident] is not None:
+                problemas.append("pagina %s repetida; vai para semRetorno" % ident)
+            por_id[ident] = None
             continue
         n = _normalizar_pagina(p, ident)
         if isinstance(n, str):
@@ -811,6 +862,10 @@ async def maestro(args, agent, parallel, phase, log):
                 problemas.append("lote %d: retorno do baixador invalido; downloads suspensos" % i)
             elif d["sinal"]:
                 estado["parada"] = {"motivo": "servidor", "sinal": d["sinal"], "lote": i}
+            elif d["fatal"]:
+                estado["parada"] = {"motivo": d["fatal"], "sinal": None, "lote": i}
+                problemas.append('lote %d: o programa saiu com parada "%s"; downloads suspensos'
+                                 % (i, d["fatal"]))
             ramos = ["ler"] + (["seguir"] if k + 1 < len(bloco) else [])
             await parallel(ramos, lambda x: ler(i, d["ok"]) if x == "ler"
                            else cadeia(bloco, k + 1))
@@ -825,20 +880,29 @@ async def maestro(args, agent, parallel, phase, log):
     ordem = {x: n for n, x in enumerate(lista["ids"])}
     paginas.sort(key=lambda p: ordem[p["fileId"]])
     assentos = mark_homonyms(achatar(paginas))
+    # achatar copia os assentos; a nota de homonimo volta para os de `paginas`.
+    k = 0
+    for p in paginas:
+        for a in p["assentos"]:
+            a["notas"] = assentos[k]["notas"]
+            k += 1
     fim = lista["inicio"] + len(lista["ids"])
     cobre_livro = lista["inicio"] == 0 and fim >= lista["total"]
     cobertura = coverage_summary(paginas, lista["ids"], {
         "falhaDownload": falha_download, "naoDespachadas": nao_despachadas,
         "janelaCobreLivro": cobre_livro})
+    # Primeira imagem nao baixada nesta rodada: nao despachada OU falha de download.
     proximo_inicio = None
-    faltas = [n for n, x in enumerate(lista["ids"]) if x in nao_despachadas]
+    faltas = [n for n, x in enumerate(lista["ids"])
+              if x in nao_despachadas or x in falha_download]
     if faltas:
         proximo_inicio = lista["inicio"] + faltas[0]
     elif fim < lista["total"]:
         proximo_inicio = fim
-    if nao_despachadas:
+    if nao_despachadas or falha_download:
         log("%d imagens ficaram por baixar nesta rodada; proximoInicio %s"
-            % (len(nao_despachadas), "nenhum" if proximo_inicio is None else proximo_inicio))
+            % (len(nao_despachadas) + len(falha_download),
+               "nenhum" if proximo_inicio is None else proximo_inicio))
     return {
         "versao": VERSAO,
         "guid": cfg["guid"],

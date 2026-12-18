@@ -271,12 +271,18 @@ def _get_json(session, url, params=None, delay=DEFAULT_DELAY):
     ultimo = ""
     for tentativa in range(1, MAX_RETRIES + 1):
         try:
-            resp = session.get(url, params=params, timeout=DEFAULT_TIMEOUT)
+            # Sem seguir redirecionamento: cada pedido ao servico passa por aqui e
+            # pela pausa; um 3xx seguido sozinho seria um pedido a mais, sem pausa.
+            resp = session.get(url, params=params, timeout=DEFAULT_TIMEOUT,
+                               allow_redirects=False)
         except requests.exceptions.Timeout:
             ultimo = "tempo esgotado (timeout)"
         except requests.exceptions.RequestException as exc:
             ultimo = "erro de rede: %s" % exc
         else:
+            if 300 <= resp.status_code < 400:
+                raise DigitarqError("HTTP %s (redirecionamento) ao contactar %s; o programa "
+                                    "nao segue redirecionamentos" % (resp.status_code, url))
             if resp.status_code == 429 or 500 <= resp.status_code < 600:
                 ultimo = "HTTP %s" % resp.status_code
                 if tentativa < MAX_RETRIES:
@@ -639,18 +645,25 @@ def list_images(session, guid, limit=None, delay=DEFAULT_DELAY, start=0):
     return imagens, total
 
 
-def conferencia_ids(ids):
-    """
-    Soma de conferencia da lista de fileIds: FNV-1a de 32 bits sobre os ids unidos
-    por virgula, como "fnv1a32:" + 8 hexadecimais. Nao e seguranca: serve para o
-    maestro de varredura apanhar um digito trocado quando a lista passa por um
-    agente (o mesmo calculo existe no template JS e no Python, com os mesmos vetores).
-    """
+def fnv1a32(texto):
+    """FNV-1a de 32 bits sobre um texto ASCII, como "fnv1a32:" + 8 hexadecimais."""
     h = 0x811C9DC5
-    for byte in ",".join(ids).encode("ascii"):
+    for byte in texto.encode("ascii"):
         h ^= byte
         h = (h * 16777619) & 0xFFFFFFFF
     return "fnv1a32:%08x" % h
+
+
+def conferencia_lista(guid, inicio, total, ids):
+    """
+    Soma de conferencia da lista de imagens: FNV-1a de 32 bits sobre
+    "GUID|inicio|total|id1,id2,...". Nao e seguranca: serve para o maestro de
+    varredura apanhar um digito trocado, um total alterado ou a lista de OUTRO
+    livro quando ela passa por um agente. So com os ids, a lista do livro B passava
+    com o GUID do livro A, e as imagens de B ficavam citadas como prova de A. O
+    mesmo calculo existe no template JS e no Python, com os mesmos vetores.
+    """
+    return fnv1a32("%s|%d|%d|%s" % (guid, inicio, total, ",".join(ids)))
 
 
 def _ids_numericos(imagens):
@@ -674,19 +687,20 @@ def cmd_images(args):
                                  start=args.start)
 
     if args.json:
-        saida = {"fromIndex": args.start, "total": total,
+        saida = {"guid": args.guid, "fromIndex": args.start, "total": total,
                  "returned": len(imagens), "results": imagens}
         # `ids` e `conferencia` sao o que o maestro de varredura consome. So saem
         # quando todos os ids sao numericos: um id fora do formato nao pode ser
         # baixado pelo download-lote, e uma lista meio aproveitavel engana mais
-        # do que nenhuma.
+        # do que nenhuma. A conferencia prende a lista ao livro (GUID), a janela e
+        # ao total.
         ids = _ids_numericos(imagens)
         if ids is None:
             sys.stderr.write("Aviso: ha ids de imagem nao numericos; 'ids' e 'conferencia' "
                              "omitidos do JSON (o download-lote so aceita fileId numerico)\n")
         else:
             saida["ids"] = ids
-            saida["conferencia"] = conferencia_ids(ids)
+            saida["conferencia"] = conferencia_lista(args.guid, args.start, total, ids)
         print(json.dumps(saida, ensure_ascii=False, indent=2))
         return
 
@@ -723,19 +737,80 @@ def _jpeg_completo(cauda):
     return cauda.rstrip(b"\x00 \t\r\n").endswith(b"\xff\xd9")
 
 
+def _publicar(temporario, destino, sobrescrever):
+    """
+    Move o temporario para o destino. Sem `sobrescrever`, a publicacao FALHA se o
+    destino ja existir, mesmo que ele tenha aparecido durante o download (outro
+    processo, outra janela): os.link nao substitui, ao contrario de os.replace.
+    Onde nao ha hard link (FAT, exFAT, algumas partilhas), reconfere a existencia
+    logo antes do replace; a janela fica minima, mas nao e zero.
+    """
+    if sobrescrever:
+        os.replace(temporario, destino)
+        return
+    try:
+        os.link(temporario, destino)
+    except FileExistsError:
+        raise FalhaImagem("'%s' apareceu durante o download; nada foi sobrescrito"
+                          % destino, "existe") from None
+    except (OSError, NotImplementedError, AttributeError):
+        if os.path.exists(destino):
+            raise FalhaImagem("'%s' apareceu durante o download; nada foi sobrescrito"
+                              % destino, "existe") from None
+        os.replace(temporario, destino)
+        return
+    try:
+        os.remove(temporario)
+    except OSError:
+        pass
+
+
+def _pillow_instalado():
+    try:
+        import PIL  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def _jpeg_decodifica(caminho):
+    """
+    True se o Pillow abre e DECODIFICA o JPEG inteiro; None se o Pillow nao esta
+    instalado (a conferencia fica so nos marcadores, e o lote avisa). Os marcadores
+    FF D8 e FF D9 sozinhos deixavam passar um corpo sem imagem nenhuma.
+    """
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    try:
+        with Image.open(caminho) as im:
+            if im.format not in ("JPEG", "MPO"):
+                return False
+            im.load()
+        return True
+    except Exception:  # noqa: BLE001 - qualquer falha do decodificador e imagem ruim
+        return False
+
+
 def _baixar_imagem(session, file_id, destino, thumb=False, so_jpeg=False,
                    relogio=time.monotonic, antes_de_publicar=None,
-                   teto_bytes=IMAGEM_TETO_BYTES, teto_segundos=IMAGEM_TETO_SEGUNDOS):
+                   teto_bytes=IMAGEM_TETO_BYTES, teto_segundos=IMAGEM_TETO_SEGUNDOS,
+                   sobrescrever=False):
     """
     Faz UM pedido de imagem e, se tudo conferir, publica-a em `destino`.
 
-    Decide antes de publicar: so HTTP 200 (204, 206 e 3xx passavam em `resp.ok`);
-    Content-Type de HTML ou JSON e recusado; a assinatura e conferida nos primeiros
-    12 bytes acumulados (o primeiro bloco pode ter 2 bytes); Content-Length, quando
-    veio sem Content-Encoding, tem de bater com o recebido; JPEG tem de terminar em
-    FF D9. Grava num temporario de nome unico na mesma pasta e so no fim o move
-    para o destino; `antes_de_publicar(info)` corre entre a validacao e a troca (o
-    lote regista o item ai). A resposta e fechada em todo caminho.
+    Decide antes de publicar: so HTTP 200, sem seguir redirecionamento (204, 206 e
+    3xx passavam em `resp.ok`, e um 3xx seguido sozinho seria um segundo pedido
+    sem pausa); Content-Type de HTML ou JSON e recusado; a assinatura e conferida
+    nos primeiros 12 bytes acumulados (o primeiro bloco pode ter 2 bytes);
+    Content-Length, quando veio sem Content-Encoding, tem de bater com o recebido;
+    JPEG tem de terminar em FF D9 e, com o Pillow instalado, decodificar inteiro.
+    O teto de tempo e conferido a cada bloco recebido, nao e um prazo global.
+    Grava num temporario de nome unico na mesma pasta e so no fim o publica; sem
+    `sobrescrever`, um destino que tenha aparecido entretanto nao e substituido.
+    `antes_de_publicar(info)` corre entre a validacao e a publicacao (o lote
+    regista o item ai). A resposta e fechada em todo caminho.
 
     Devolve {arquivo, bytes, sha256, ctype, clen}. Lanca FalhaImagem.
     """
@@ -743,7 +818,8 @@ def _baixar_imagem(session, file_id, destino, thumb=False, so_jpeg=False,
     inicio = relogio()
     try:
         resp = session.get(base, params={"fileId": file_id}, timeout=DEFAULT_TIMEOUT,
-                           stream=True, headers={"Accept": "image/*"})
+                           stream=True, headers={"Accept": "image/*"},
+                           allow_redirects=False)
     except requests.exceptions.Timeout:
         raise FalhaImagem("tempo esgotado (timeout) ao baixar fileId=%s" % file_id,
                           "rede") from None
@@ -801,14 +877,18 @@ def _baixar_imagem(session, file_id, destino, thumb=False, so_jpeg=False,
             if esperado is not None and esperado != total:
                 raise FalhaImagem("fileId=%s veio com %d de %d bytes anunciados"
                                   % (file_id, total, esperado), "truncado")
-        if cabeca.startswith(JPEG_MAGIC) and not _jpeg_completo(cauda):
-            raise FalhaImagem("fileId=%s: JPEG sem o marcador final (FF D9); corpo truncado"
-                              % file_id, "truncado")
+        if cabeca.startswith(JPEG_MAGIC):
+            if not _jpeg_completo(cauda):
+                raise FalhaImagem("fileId=%s: JPEG sem o marcador final (FF D9); corpo "
+                                  "truncado" % file_id, "truncado")
+            if _jpeg_decodifica(temporario) is False:
+                raise FalhaImagem("fileId=%s: o JPEG nao decodifica (corpo invalido ou "
+                                  "truncado); nada foi gravado" % file_id, "conteudo")
         info = {"arquivo": destino, "bytes": total, "sha256": resumo.hexdigest(),
                 "ctype": ctype, "clen": clen}
         if antes_de_publicar is not None:
             antes_de_publicar(info)
-        os.replace(temporario, destino)
+        _publicar(temporario, destino, sobrescrever)
         temporario = None
         return info
     except requests.exceptions.RequestException as exc:
@@ -851,7 +931,8 @@ def cmd_download(args):
     # DECIDIR ANTES DE GRAVAR. A versao anterior avisava no stderr e gravava a
     # pagina de erro como .jpg, saindo com codigo 0; se o destino ja existisse,
     # destruia o ficheiro bom. _baixar_imagem so publica depois de conferir.
-    info = _baixar_imagem(session, args.file_id, out, thumb=args.thumb)
+    info = _baixar_imagem(session, args.file_id, out, thumb=args.thumb,
+                          sobrescrever=bool(args.force))
     print("Gravado: %s (%d bytes)" % (out, info["bytes"]))
 
 
@@ -1013,6 +1094,7 @@ def baixar_lote(session, ids, pasta, orcamento=ORCAMENTO_PADRAO, thumb=False,
     tipo = "miniatura" if thumb else "alta"
     resultado = {"versao": REGISTO_VERSAO, "tipo": tipo, "orcamento": orcamento,
                  "pedidos": 0, "parada": None, "sinalServidor": None, "erro": None,
+                 "validacaoJpeg": "decodificacao" if _pillow_instalado() else "marcadores",
                  "itens": [], "codigo": SAIDA_OK}
     itens = []
     registo = None
@@ -1043,13 +1125,20 @@ def baixar_lote(session, ids, pasta, orcamento=ORCAMENTO_PADRAO, thumb=False,
         resultado["parada"] = "erro"
         resultado["codigo"] = SAIDA_ERRO
         return resultado
+    except OSError as exc:
+        # Pasta que e um ficheiro, sem permissao, disco cheio ao gravar o registo:
+        # vira resultado como os outros erros, nunca traceback sem JSON.
+        resultado["erro"] = "erro de disco em '%s': %s" % (pasta, exc)
+        resultado["parada"] = "erro"
+        resultado["codigo"] = SAIDA_ERRO
+        return resultado
     except KeyboardInterrupt:
         resultado["parada"] = "interrompido"
         resultado["codigo"] = SAIDA_INTERROMPIDO
         if registo is not None:
             try:
                 _gravar_registo(pasta, registo, dormir)
-            except DigitarqError:
+            except (DigitarqError, OSError):
                 pass
         return resultado
 
@@ -1167,6 +1256,9 @@ def cmd_download_lote(args):
     # Um unico JSON no stdout em qualquer desfecho: e o que o baixador devolve ao
     # maestro. O resumo humano vai para o stderr.
     print(json.dumps(resultado, ensure_ascii=False, indent=1))
+    if resultado["validacaoJpeg"] == "marcadores":
+        sys.stderr.write("Aviso: Pillow nao instalado; o JPEG foi conferido so pelos "
+                         "marcadores, sem decodificar (pip install -r requirements.txt)\n")
     contagem = {}
     for item in resultado["itens"]:
         contagem[item["estado"]] = contagem.get(item["estado"], 0) + 1

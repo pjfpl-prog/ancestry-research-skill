@@ -216,15 +216,35 @@ def test_nao_sobrescreve_sem_force(monkeypatch, tmp_path):
     assert "ja existe" in str(e.value)
 
 
+def _jpeg_de_verdade():
+    import io
+
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (16, 16), (120, 80, 40)).save(buf, "JPEG")
+    return buf.getvalue()
+
+
 def test_jpeg_valido_e_gravado(monkeypatch, tmp_path, capsys):
     destino = tmp_path / "folio.jpg"
-    # O JPEG tem de terminar no marcador FF D9: sem ele o download recusa como truncado.
-    corpo = b"\xff\xd8\xff" + b"\x00" * 1000 + b"\xff\xd9"
+    # O JPEG tem de terminar no marcador FF D9 e decodificar inteiro.
+    corpo = _jpeg_de_verdade()
     preparar_download(monkeypatch, corpo, "image/jpeg")
     digitarq.cmd_download(Args(saida=str(destino)))
     assert destino.read_bytes() == corpo
     # O temporario agora tem nome unico (.folio.jpg.XXXX.part): conferir a pasta toda.
     assert [p.name for p in tmp_path.iterdir()] == ["folio.jpg"], "temporario tem de sumir"
+
+
+def test_jpeg_so_com_marcadores_e_recusado(monkeypatch, tmp_path, capsys):
+    destino = tmp_path / "folio.jpg"
+    # Assinatura, zeros e FF D9: passava na conferencia dos marcadores, nao e imagem.
+    corpo = b"\xff\xd8\xff" + b"\x00" * 1000 + b"\xff\xd9"
+    preparar_download(monkeypatch, corpo, "image/jpeg")
+    with pytest.raises(digitarq.FalhaImagem) as e:
+        digitarq.cmd_download(Args(saida=str(destino)))
+    assert e.value.motivo == "conteudo"
+    assert list(tmp_path.iterdir()) == []
 
 
 # --------------------------------------------------------------------------- #
@@ -307,9 +327,11 @@ def test_images_cli_preserva_inicio_do_lote(monkeypatch, capsys):
     monkeypatch.setattr(digitarq, "_get_json", fake)
     assert digitarq.main(["images", "guid", "--start", "5", "--max", "1", "--json"]) == 0
     output = json.loads(capsys.readouterr().out)
-    # `ids` e `conferencia` entraram para o maestro de varredura (FNV-1a de "6").
-    assert output == {"fromIndex": 5, "total": 10, "returned": 1, "results": [{"id": 6}],
-                      "ids": ["6"], "conferencia": "fnv1a32:330ca589"}
+    # `guid`, `ids` e `conferencia` sao do maestro de varredura: FNV-1a de
+    # "guid|5|10|6", que prende a lista ao livro, ao inicio e ao total.
+    assert output == {"guid": "guid", "fromIndex": 5, "total": 10, "returned": 1,
+                      "results": [{"id": 6}], "ids": ["6"],
+                      "conferencia": "fnv1a32:b34cbb0e"}
 
 
 @pytest.mark.parametrize("start, limit", [(-1, 1), (0, 0), (0, -1)])
