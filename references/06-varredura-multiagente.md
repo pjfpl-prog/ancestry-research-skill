@@ -193,20 +193,26 @@ pausas, não repete o comando e não baixa nada por outro meio. O programa:
   prazo global, e 13 imagens lentas podem passar dos 10 minutos do comando. Os 10 minutos
   são uma instrução ao agente; se o executor matar o comando, não sai JSON, o maestro debita
   a concessão inteira e suspende a rodada. O temporário (`.part`) de uma imagem cortada fica
-  na pasta e pode ser apagado; o registo só tem o que foi publicado;
-- nunca substitui ficheiro: publica com hard link (falha se o destino existir) ou, onde não
-  há hard link, reservando o nome com criação exclusiva. Se o destino aparecer durante o
-  download (outro processo), a imagem fica `falhou`, o ficheiro alheio fica intacto e o
-  registo não guarda nada para ele;
-- disco cheio ou sem permissão para tudo na hora: parada `erro`, sem novos pedidos (não
-  conta como falha do servidor). Erro antes do primeiro pedido (pasta, registo) devolve o
-  lote inteiro como `pendente`, com 0 pedidos;
-- regista cada ficheiro em `<pasta>/.digitarq-lote.json` (bytes, sha256, tipo, tentativas,
-  início e fim, e os eventos do servidor com o `Retry-After` cru) **antes** de o publicar;
+  na pasta e pode ser apagado;
+- nunca substitui ficheiro: no Windows publica com `os.rename`, que é atômico e recusa
+  destino existente; nos outros sistemas, com hard link, ou, onde não há hard link,
+  reservando o nome com criação exclusiva antes da troca (aí sobra um caso só: outro
+  processo que apague a reserva e ponha lá o seu ficheiro no instante entre as duas
+  operações). Se o destino aparecer durante o download, a imagem fica `falhou` e o ficheiro
+  alheio fica intacto. Com `--force`, o download avulso só substitui um ficheiro existente
+  por imagem decodificada pelo Pillow, em qualquer formato;
+- regista cada imagem **antes** de a publicar (um ficheiro publicado tem sempre registo que
+  o confira); se a publicação falhar, a entrada é desfeita;
+- disco cheio, sem permissão ou sem memória para decodificar: para tudo na hora, com parada
+  `erro`, sem novos pedidos (não conta como falha do servidor). Erro antes do primeiro
+  pedido (pasta, registo) devolve o lote inteiro como `pendente`, com 0 pedidos;
+- o registo fica em `<pasta>/.digitarq-lote.json` (bytes, sha256, tipo, validação,
+  tentativas, início e fim, e os eventos do servidor com o `Retry-After` cru);
 - só reaproveita (`cache`) o que o registo confere por tamanho e sha256; ficheiro sem
   registo ou alterado fica `falhou` e não é adotado nem sobrescrito. Ficheiro registado
   sem decodificação (por versão antiga ou sem o Pillow) é decodificado no disco antes de
-  ser reaproveitado; se não decodificar, fica `falhou`, intacto.
+  ser reaproveitado; se não decodificar (ou não for possível decodificá-lo agora), fica
+  `falhou`, intacto.
 
 Saídas: 0 tudo ok/cache; 1 erro; 2 argumentos; 10 houve falhas; 11 parou no orçamento;
 12 parou por sinal do servidor; 130 interrompido.
@@ -310,8 +316,10 @@ o achado que a primeira não tinha. Id que não é do lote vai para `foraDoLote`
   pendencias: [{fileId, indice, tipo, erro}] }
 ```
 
-`cobreLivro` diz só que a janela vai do 0 ao total; que tudo foi baixado e lido é a
-`coberturaCompleta`. `pendencias` lista, com o índice absoluto no livro, o que ficou para
+`cobreLivro` diz só que a janela vai do 0 ao total. `coberturaCompleta` diz que toda
+imagem da janela foi baixada e teve retorno válido do leitor, sem pedir realce nem falhar
+ao abrir. Página `ilegivel` conta como coberta e fica em `ilegiveis`: quem fecha um negativo
+tem de declará-las, porque cobertura não é legibilidade. `pendencias` lista, com o índice absoluto no livro, o que ficou para
 trás dentro da janela: `falhaDownload` (com o erro do programa: 403, 404, ficheiro alheio),
 `semRetorno`, `precisaRealce` e `falhaArquivo`.
 

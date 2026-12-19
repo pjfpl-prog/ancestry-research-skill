@@ -279,7 +279,7 @@ def _texto_alvo(v, nome, obrigatorio):
         if obrigatorio:
             falha("alvo.%s e obrigatorio" % nome)
         return None
-    if not isinstance(v, str) or len(v) > 120 or (obrigatorio and v.strip(ESPACOS) == "") \
+    if not isinstance(v, str) or len(v) > 120 or (obrigatorio and norm(v) == "") \
             or not sem_controle(v):
         falha("alvo.%s invalido" % nome)
     return v
@@ -513,10 +513,15 @@ def _tentar_id(v):
         return None
 
 
+def _cortar(s, n):
+    """Corta em `n` code points (igual ao irmao JS)."""
+    return s[:n]
+
+
 def validar_retorno_download(ret, ids_lote, concedido):
     """Mesmas regras do irmao JS (ver o comentario la): contrato completo do programa."""
     erro_do_programa = ret.get("erro") if eh_objeto(ret) and isinstance(ret.get("erro"), str) \
-        else None
+        and ret.get("erro") != "" else None
     invalido = {"ok": [], "falhou": list(ids_lote), "pendente": [], "pedidos": concedido,
                 "sinal": None, "fatal": None, "orcamentoEsgotado": False,
                 "erro": erro_do_programa,
@@ -527,7 +532,7 @@ def validar_retorno_download(ret, ids_lote, concedido):
     if not _mesmo_inteiro(ret.get("versao"), 1) or ret.get("tipo") != "alta" \
             or not _mesmo_inteiro(ret.get("orcamento"), concedido):
         return invalido
-    if "parada" not in ret:
+    if "parada" not in ret or "sinalServidor" not in ret:
         return invalido
     parada = ret["parada"]
     if parada is not None and (not isinstance(parada, str) or parada not in CODIGO_DA_PARADA):
@@ -564,8 +569,8 @@ def validar_retorno_download(ret, ids_lote, concedido):
         soma_tentativas += tent
         estado_de[ident] = item["estado"]
         if item["estado"] == "falhou":
-            erros_item[ident] = item["erro"][:300] if isinstance(item.get("erro"), str) \
-                else "falhou"
+            erros_item[ident] = _cortar(item["erro"], 300) if isinstance(item.get("erro"), str) \
+                and item["erro"] != "" else "falhou"
     if len(estado_de) != len(ids_lote):
         return invalido
     if soma_tentativas != ped:
@@ -577,6 +582,8 @@ def validar_retorno_download(ret, ids_lote, concedido):
     if _mesmo_inteiro(codigo, 0) and (tem_falha or tem_pendente):
         return invalido
     if _mesmo_inteiro(codigo, 10) and (not tem_falha or tem_pendente):
+        return invalido
+    if parada == "orcamento" and ped != concedido:  # so para no orcamento quando o gastou
         return invalido
     sinal_bruto = ret.get("sinalServidor")
     if sinal_bruto is not None and not isinstance(sinal_bruto, str):
@@ -607,8 +614,7 @@ def _textos(v):
 
 
 def _normalizar_pessoa(p):
-    if not eh_objeto(p) or not isinstance(p.get("nome"), str) \
-            or p["nome"].strip(ESPACOS) == "":
+    if not eh_objeto(p) or not isinstance(p.get("nome"), str) or norm(p["nome"]) == "":
         return None
     return {
         "nome": p["nome"],
@@ -922,7 +928,7 @@ async def maestro(args, agent, parallel, phase, log):
                 falha_download.append(x)
                 erros_download[x] = d["erros"][x]
             nao_despachadas.extend(d["pendente"])
-            do_programa = " (%s)" % d["erro"][:200] if d["erro"] else ""
+            do_programa = " (%s)" % _cortar(d["erro"], 200) if d["erro"] else ""
             if not d["valido"]:
                 estado["parada"] = {"motivo": "retorno_invalido", "sinal": None, "lote": i}
                 problemas.append("lote %d: retorno do baixador invalido; downloads suspensos%s"
@@ -939,7 +945,9 @@ async def maestro(args, agent, parallel, phase, log):
             await parallel(ramos, lambda x: ler(i, d["ok"]) if x == "ler"
                            else cadeia(bloco, k + 1))
         except Exception:
-            problemas.append("erro na cadeia de downloads")
+            if not estado["parada"]:
+                estado["parada"] = {"motivo": "erro", "sinal": None, "lote": bloco[k]}
+            problemas.append("erro na cadeia de downloads; downloads suspensos")
         return None
 
     for bloco in chunk(list(range(len(lotes))), cfg["leitores"]):

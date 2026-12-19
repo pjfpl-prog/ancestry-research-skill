@@ -879,8 +879,10 @@ def test_p16_destino_criado_durante_o_download_fica_intacto(tmp_path):
 
 
 def test_p16_sem_hard_link_reconfere_antes_de_trocar(tmp_path, monkeypatch):
+    # Caminho de fora do Windows (link e reserva exclusiva), forcado em qualquer sistema.
     def sem_link(origem, destino):
         raise PermissionError("sistema de ficheiros sem hard link")
+    monkeypatch.setattr(digitarq, "_PUBLICAR_COM_RENAME", False)
     monkeypatch.setattr(digitarq.os, "link", sem_link)
     destino = tmp_path / "117.jpg"
     # Sem destino: publica pelo replace.
@@ -1013,7 +1015,7 @@ def test_p18_cache_antigo_que_nao_decodifica_falha_sem_pedido(tmp_path):
     _registo_sem_validacao(tmp_path, "101", corpo)
     res, sessao, _, _ = rodar_lote(tmp_path, ["101"])
     assert sessao.pedidos == [] and estados(res) == ["falhou"]
-    assert "nao decodifica" in res["itens"][0]["erro"]
+    assert "nao decodificou" in res["itens"][0]["erro"]
     assert (tmp_path / "101.jpg").read_bytes() == corpo, "nada sobrescrito"
 
 
@@ -1066,7 +1068,7 @@ def test_p18_a_conferencia_decodifica_os_pixels(tmp_path):
     from PIL import Image
     with Image.open(caminho) as im:
         assert im.format == "JPEG"
-    assert digitarq._conferir_jpeg(str(caminho))[0] == "invalido"
+    assert digitarq._conferir_imagem(str(caminho))[0] == "invalido"
 
 
 def test_p18_imagem_grande_demais_e_limite_e_nao_conteudo(tmp_path, monkeypatch):
@@ -1086,7 +1088,7 @@ def test_p18_load_truncated_de_quem_importa_nao_afrouxa_a_conferencia(tmp_path):
     anterior = ImageFile.LOAD_TRUNCATED_IMAGES
     ImageFile.LOAD_TRUNCATED_IMAGES = True
     try:
-        assert digitarq._conferir_jpeg(str(caminho))[0] == "invalido"
+        assert digitarq._conferir_imagem(str(caminho))[0] == "invalido"
         assert ImageFile.LOAD_TRUNCATED_IMAGES is True, "repoe o valor de quem importou"
     finally:
         ImageFile.LOAD_TRUNCATED_IMAGES = anterior
@@ -1107,9 +1109,66 @@ def test_p18_sem_hard_link_a_reserva_exclusiva_apanha_quem_chega_antes(tmp_path,
         if os.fspath(caminho) == str(destino) and not destino.exists():
             destino.write_bytes(b"alheio")
         return real_open(caminho, flags, *a, **k)
+    monkeypatch.setattr(digitarq, "_PUBLICAR_COM_RENAME", False)
     monkeypatch.setattr(digitarq.os, "link", sem_link)
     monkeypatch.setattr(digitarq.os, "open", open_com_corrida)
     with pytest.raises(digitarq.FalhaImagem) as e:
         digitarq._baixar_imagem(SessaoImagens([RespostaImagem(corpo=jpeg_bom())]), "117",
                                 str(destino), so_jpeg=True)
     assert e.value.motivo == "existe" and destino.read_bytes() == b"alheio"
+
+
+def test_p18_com_hard_link_o_destino_existente_nao_e_substituido(tmp_path, monkeypatch):
+    monkeypatch.setattr(digitarq, "_PUBLICAR_COM_RENAME", False)
+    destino = tmp_path / "117.jpg"
+    with pytest.raises(digitarq.FalhaImagem) as e:
+        digitarq._baixar_imagem(SessaoImagens([RespostaImagem(corpo=jpeg_bom())]), "117",
+                                str(destino), so_jpeg=True,
+                                antes_de_publicar=lambda info: destino.write_bytes(b"alheio"))
+    assert e.value.motivo == "existe" and destino.read_bytes() == b"alheio"
+    assert so_o_destino(tmp_path, ["117.jpg"])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="o os.rename so recusa destino existente no Windows")
+def test_p18_no_windows_o_rename_nao_substitui(tmp_path, monkeypatch):
+    monkeypatch.setattr(digitarq, "_PUBLICAR_COM_RENAME", True)
+    destino = tmp_path / "117.jpg"
+    with pytest.raises(digitarq.FalhaImagem) as e:
+        digitarq._baixar_imagem(SessaoImagens([RespostaImagem(corpo=jpeg_bom())]), "117",
+                                str(destino), so_jpeg=True,
+                                antes_de_publicar=lambda info: destino.write_bytes(b"alheio"))
+    assert e.value.motivo == "existe" and destino.read_bytes() == b"alheio"
+    assert so_o_destino(tmp_path, ["117.jpg"])
+
+
+def test_p18_force_com_png_de_lixo_nao_substitui(tmp_path, monkeypatch):
+    # Fora do ramo JPEG, a assinatura sozinha deixava lixo substituir um ficheiro bom.
+    destino = tmp_path / "f.png"
+    destino.write_bytes(b"original bom")
+    lixo = b"\x89PNG\r\n\x1a\n" + b"\x00" * 500
+    sessao = SessaoImagens([RespostaImagem(corpo=lixo, ctype="image/png")])
+    monkeypatch.setattr(digitarq, "_session", lambda: sessao)
+    assert digitarq.main(["download", "117", str(destino), "--force"]) == 1
+    assert destino.read_bytes() == b"original bom"
+
+
+def test_p18_falha_na_publicacao_desfaz_o_registo(tmp_path, monkeypatch):
+    import json
+
+    def disco_na_publicacao(temporario, destino, sobrescrever):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(digitarq, "_publicar", disco_na_publicacao)
+    res, sessao, _, _ = rodar_lote(tmp_path, ["101", "102"])
+    assert res["parada"] == "erro" and sessao.pedidos == ["101"]
+    registo = json.loads((tmp_path / digitarq.REGISTO).read_text(encoding="utf-8"))
+    assert "101" not in registo["itens"], "nada certifica uma publicacao que nao houve"
+
+
+def test_p18_memoria_insuficiente_e_erro_local_e_para(tmp_path, monkeypatch):
+    # Falta de memoria ao decodificar e problema desta maquina: para o lote (erro), sem
+    # contar como falha do servidor.
+    monkeypatch.setattr(digitarq, "_conferir_imagem",
+                        lambda caminho, formatos=("JPEG", "MPO"): ("local", "sem memoria"))
+    res, sessao, _, _ = rodar_lote(tmp_path, ["101", "102", "103"])
+    assert sessao.pedidos == ["101"] and res["parada"] == "erro"
+    assert res["sinalServidor"] is None

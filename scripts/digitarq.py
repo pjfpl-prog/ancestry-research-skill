@@ -738,19 +738,33 @@ def _jpeg_completo(cauda):
     return cauda.rstrip(b"\x00 \t\r\n").endswith(b"\xff\xd9")
 
 
+# No Windows o os.rename recusa destino existente e e atomico; nos outros sistemas
+# ele SUBSTITUI, por isso la a publicacao usa os.link (ver _publicar).
+_PUBLICAR_COM_RENAME = os.name == "nt"
+
+
 def _publicar(temporario, destino, sobrescrever):
     """
     Move o temporario para o destino. Sem `sobrescrever`, a publicacao FALHA se o
     destino ja existir, mesmo que ele tenha aparecido durante o download (outro
-    processo, outra janela): os.link nao substitui, ao contrario de os.replace.
-    Se o link falhar por outro motivo (FAT, exFAT, algumas partilhas, permissao),
-    o nome e reservado por criacao exclusiva (O_EXCL, que falha se o destino
-    existir) e so entao o temporario substitui a reserva, que e nossa. Em nenhum
-    caminho ha "conferir se existe" seguido de troca.
+    processo, outra janela). Nunca ha "conferir se existe" seguido de troca:
+    - Windows: os.rename, que e atomico e recusa destino existente (inclusive em
+      FAT, exFAT e partilhas de rede);
+    - outros sistemas: os.link, que tambem recusa destino existente; onde nao ha
+      hard link (FAT, exFAT, algumas partilhas), o nome e reservado com criacao
+      exclusiva (O_EXCL) e so entao o temporario substitui a reserva, que e nossa.
+      Resta um caso so: outro processo que APAGUE a reserva e ponha la o seu
+      ficheiro no instante entre as duas operacoes.
     """
     existe = "'%s' apareceu durante o download; nada foi sobrescrito" % destino
     if sobrescrever:
         os.replace(temporario, destino)
+        return
+    if _PUBLICAR_COM_RENAME:
+        try:
+            os.rename(temporario, destino)
+        except FileExistsError:
+            raise FalhaImagem(existe, "existe") from None
         return
     try:
         os.link(temporario, destino)
@@ -767,7 +781,8 @@ def _publicar(temporario, destino, sobrescrever):
             os.replace(temporario, destino)
         except OSError:
             try:
-                os.remove(destino)  # a reserva vazia e nossa
+                if os.path.getsize(destino) == 0:
+                    os.remove(destino)  # a reserva vazia e nossa
             except OSError:
                 pass
             raise
@@ -778,7 +793,11 @@ def _publicar(temporario, destino, sobrescrever):
             return
         except OSError:
             if espera is None:
-                return  # o destino ja esta publicado; sobra so o .part, sem dano
+                # O destino ja esta publicado; sobra o temporario, que e um segundo
+                # nome do mesmo ficheiro. Avisa para quem limpar a pasta.
+                sys.stderr.write("Aviso: nao foi possivel apagar o temporario '%s'; "
+                                 "apague-o a mao\n" % temporario)
+                return
             time.sleep(espera)
 
 
@@ -797,14 +816,15 @@ def _pillow_instalado():
     return _decodificador() is not None
 
 
-def _conferir_jpeg(caminho):
+def _conferir_imagem(caminho, formatos=("JPEG", "MPO")):
     """
-    Decodifica o JPEG inteiro (todos os quadros, se for MPO). Devolve um par
-    (estado, detalhe): "decodificado"; "invalido" (o decodificador recusou o
-    conteudo); "limite" (imagem grande demais para a protecao do Pillow, ou falta
-    de memoria: limitacao local, nao prova de imagem ruim); "sem_pillow" (a
-    conferencia fica so nos marcadores). Os marcadores FF D8 e FF D9 sozinhos
-    deixavam passar um corpo sem imagem nenhuma.
+    Decodifica a imagem inteira (todos os quadros). `formatos` limita os formatos
+    aceites (None aceita qualquer um que o Pillow abra). Devolve um par (estado,
+    detalhe): "decodificado"; "invalido" (o decodificador recusou o conteudo);
+    "limite" (imagem grande demais para a protecao do Pillow); "local" (falta de
+    memoria ou erro do disco ao ler o temporario: problema desta maquina, nao do
+    servidor nem da imagem); "sem_pillow" (a conferencia fica so nos marcadores).
+    Os marcadores FF D8 e FF D9 sozinhos deixavam passar um corpo sem imagem.
     """
     dec = _decodificador()
     if dec is None:
@@ -817,7 +837,7 @@ def _conferir_jpeg(caminho):
     ImageFile.LOAD_TRUNCATED_IMAGES = False
     try:
         with Image.open(caminho) as im:
-            if im.format not in ("JPEG", "MPO"):
+            if formatos is not None and im.format not in formatos:
                 return "invalido", "formato %s" % im.format
             for quadro in ImageSequence.Iterator(im):
                 quadro.load()
@@ -825,7 +845,9 @@ def _conferir_jpeg(caminho):
     except Image.DecompressionBombError as exc:
         return "limite", "imagem grande demais para conferir (%s)" % exc
     except MemoryError:
-        return "limite", "memoria insuficiente para decodificar a imagem"
+        return "local", "memoria insuficiente para decodificar a imagem"
+    except (PermissionError, FileNotFoundError, IsADirectoryError) as exc:
+        return "local", "erro ao ler o temporario: %s" % exc
     except Exception as exc:  # noqa: BLE001 - o resto e recusa do decodificador
         return "invalido", str(exc)
     finally:
@@ -921,19 +943,27 @@ def _baixar_imagem(session, file_id, destino, thumb=False, so_jpeg=False,
             if not _jpeg_completo(cauda):
                 raise FalhaImagem("fileId=%s: JPEG sem o marcador final (FF D9); corpo "
                                   "truncado" % file_id, "truncado")
-            estado, detalhe = _conferir_jpeg(temporario)
-            if estado == "invalido":
-                raise FalhaImagem("fileId=%s: o JPEG nao decodifica (%s); nada foi gravado"
-                                  % (file_id, detalhe), "conteudo")
-            if estado == "limite":
-                raise FalhaImagem("fileId=%s: %s; nada foi gravado" % (file_id, detalhe),
-                                  "limite")
-            if estado == "sem_pillow" and sobrescrever and os.path.exists(destino):
-                raise FalhaImagem(
-                    "fileId=%s: sem o Pillow o JPEG so e conferido pelos marcadores, e isso "
-                    "nao basta para substituir '%s' com --force; instale o Pillow "
-                    "(pip install -r requirements.txt)" % (file_id, destino), "conteudo")
+            estado, detalhe = _conferir_imagem(temporario)
             validacao = "decodificacao" if estado == "decodificado" else "marcadores"
+        elif sobrescrever and os.path.lexists(destino):
+            # Outro formato (PNG, TIFF, GIF, BMP, WebP) so substitui um ficheiro com a
+            # imagem decodificada: a assinatura sozinha deixava passar lixo.
+            estado, detalhe = _conferir_imagem(temporario, formatos=None)
+            validacao = "decodificacao" if estado == "decodificado" else "assinatura"
+        else:
+            estado, detalhe = None, None
+        if estado == "invalido":
+            raise FalhaImagem("fileId=%s: a imagem nao decodifica (%s); nada foi gravado"
+                              % (file_id, detalhe), "conteudo")
+        if estado == "limite":
+            raise FalhaImagem("fileId=%s: %s; nada foi gravado" % (file_id, detalhe), "limite")
+        if estado == "local":
+            raise FalhaImagem("fileId=%s: %s" % (file_id, detalhe), "disco")
+        if estado == "sem_pillow" and sobrescrever and os.path.lexists(destino):
+            raise FalhaImagem(
+                "fileId=%s: sem o Pillow a imagem so e conferida pela assinatura, e isso "
+                "nao basta para substituir '%s' com --force; instale o Pillow "
+                "(pip install -r requirements.txt)" % (file_id, destino), "conteudo")
         info = {"arquivo": destino, "bytes": total, "sha256": resumo.hexdigest(),
                 "ctype": ctype, "clen": clen, "validacao": validacao}
         if antes_de_publicar is not None:
@@ -1131,11 +1161,11 @@ def _estado_cache(pasta, file_id, registo):
         # Registado por versao antiga ou sem o Pillow: so os marcadores foram vistos.
         # Decodifica agora, no disco, sem pedido; se nao decodificar, o ficheiro fica
         # como esta e o item falha, para ninguem o ler como pagina boa.
-        estado, _ = _conferir_jpeg(caminho)
-        if estado == "invalido":
-            return "invalido"
+        estado, _ = _conferir_imagem(caminho)
         if estado == "decodificado":
             item["validacao"] = "decodificacao"
+        elif estado != "sem_pillow":
+            return "invalido"  # nao decodifica, ou nao foi possivel decodificar agora
     return "cache"
 
 
@@ -1251,8 +1281,9 @@ def _executar_lote(session, itens, pasta, orcamento, thumb, registo, resultado,
             continue
         if estado == "invalido":
             item["estado"] = "falhou"
-            item["erro"] = ("o ficheiro em cache nao decodifica como JPEG; mova-o ou apague-o "
-                            "e repita (nada foi pedido nem sobrescrito)")
+            item["erro"] = ("o ficheiro em cache nao decodificou como JPEG (ou nao foi possivel "
+                            "decodifica-lo agora); mova-o ou apague-o e repita (nada foi pedido "
+                            "nem sobrescrito)")
             continue
 
         while not resultado["parada"]:
@@ -1265,9 +1296,14 @@ def _executar_lote(session, itens, pasta, orcamento, thumb, registo, resultado,
             item["tentativas"] += 1
             inicio = agora()
 
-            def registar(info, item=item, inicio=inicio, nome=nome):
+            anterior = registo["itens"].get(file_id)
+            registado = []
+
+            def registar(info, item=item, inicio=inicio, nome=nome, registado=registado):
                 # O item entra no registo ANTES de o temporario virar o ficheiro
-                # final: um ficheiro publicado tem sempre registo que o confira.
+                # final: um ficheiro publicado tem sempre registo que o confira. Se a
+                # publicacao falhar depois disto, a entrada e desfeita (abaixo).
+                registado.append(True)
                 registo["itens"][item["id"]] = {
                     "arquivo": nome, "bytes": info["bytes"], "sha256": info["sha256"],
                     "ctype": info["ctype"], "clen": info["clen"],
@@ -1282,6 +1318,16 @@ def _executar_lote(session, itens, pasta, orcamento, thumb, registo, resultado,
             except FalhaImagem as falha:
                 evento(file_id, item["tentativas"], falha)
                 item["erro"] = str(falha)
+                if registado:
+                    # Falhou depois de registar (na publicacao): a entrada nao vale.
+                    if anterior is None:
+                        registo["itens"].pop(file_id, None)
+                    else:
+                        registo["itens"][file_id] = anterior
+                    try:
+                        _gravar_registo(pasta, registo, dormir)
+                    except (DigitarqError, OSError):
+                        pass  # a gravacao final do lote tenta de novo
                 if falha.motivo == "disco":
                     # Disco cheio ou sem permissao: problema local, nao do servidor. Para
                     # ja, sem novos pedidos; nao entra nas falhas seguidas do servidor.
@@ -1290,9 +1336,7 @@ def _executar_lote(session, itens, pasta, orcamento, thumb, registo, resultado,
                     parar("erro")
                     break
                 if falha.motivo == "existe":
-                    # Outro processo criou o destino: o registo escrito para a nossa copia
-                    # nao vale para o ficheiro dele. Sai do registo; o ficheiro fica.
-                    registo["itens"].pop(file_id, None)
+                    # Outro processo criou o destino; o ficheiro dele fica intacto.
                     item["estado"] = "falhou"
                     break
                 falhas_seguidas += 1

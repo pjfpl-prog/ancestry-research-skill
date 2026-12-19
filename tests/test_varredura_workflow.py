@@ -376,6 +376,8 @@ VETORES = [
      _com(ALVO_EXEMPLO, nome="\U0001d538" * 61)),
     ("validarAlvo", [_com(ALVO_EXEMPLO, nome="\U0001d538" * 121)], ERRO),
     ("validarAlvo", [_com(ALVO_EXEMPLO, nome="   ")], ERRO),
+    # so um acento combinante: norm() deixa vazio e casaria com qualquer nome vazio
+    ("validarAlvo", [_com(ALVO_EXEMPLO, nome="\u0301")], ERRO),
     # N4 fnv1a32, conferenciaLista e validarLista
     ("fnv1a32", ["a"], "fnv1a32:e40c292c"),
     ("fnv1a32", ["foobar"], "fnv1a32:bf9cf968"),
@@ -402,7 +404,11 @@ VETORES = [
     # A4: total trocado com a contagem ainda a bater (janela de 3): so a conferencia apanha
     ("validarLista", [_com(LISTA_BOA, total=30), _com(CFG_LISTA, quantos=3)], ERRO),
     # lista vazia nunca e varredura: no meio do livro, depois do fim, livro sem imagens e
-    # o que o agente devolve quando a listagem nao deu JSON
+    # o que o agente devolve quando a listagem nao deu JSON. O primeiro vetor e o defeito
+    # original: com a lista pronta, quantos sai 0 da propria lista e a contagem passava.
+    ("validarLista", [{"guid": "abc-123", "fromIndex": 40, "total": 600, "returned": 0,
+                       "ids": [], "conferencia": conf("abc-123", 40, 600, [])},
+                      {"guid": "abc-123", "inicio": 40, "quantos": 0}], ERRO),
     ("validarLista", [{"guid": "abc-123", "fromIndex": 40, "total": 600, "returned": 0,
                        "ids": [], "conferencia": conf("abc-123", 40, 600, [])},
                       {"guid": "abc-123", "inicio": 40, "quantos": 120}],
@@ -455,8 +461,11 @@ VETORES = [
     ("validarRetornoDownload", [_ret(2, [_it("1", "ok", 1), _it("1", "ok", 1)]), ["1", "2"], 6],
      INVALIDO_12),
     ("validarRetornoDownload", [_ret(-1, []), ["1", "2"], 6], INVALIDO_12),
-    ("validarRetornoDownload", [_ret(7, [_it("1", "ok", 3), _it("2", "ok", 3)]), ["1", "2"], 6],
-     INVALIDO_12),
+    # pedidos acima da concessao, com a soma das tentativas a bater (so o teto apanha)
+    ("validarRetornoDownload", [_ret(7, [_it("1", "ok", 3), _it("2", "ok", 3),
+                                         _it("3", "ok", 1)]), ["1", "2", "3"], 6],
+     _com(INVALIDO_12, falhou=["1", "2", "3"],
+          erros={x: "retorno do baixador invalido" for x in ("1", "2", "3")})),
     ("validarRetornoDownload", [_ret("2", [_it("1", "ok", 1), _it("2", "ok", 1)]), ["1", "2"], 6],
      INVALIDO_12),
     ("validarRetornoDownload", [_ret(2, [_it("1", "ok", 1), _it("2", "ok", 1)], sinal=429),
@@ -502,6 +511,23 @@ VETORES = [
     ("validarRetornoDownload", [{k: v for k, v in _ret(2, [_it("1", "ok", 1),
                                                            _it("2", "ok", 1)]).items()
                                  if k != "parada"}, ["1", "2"], 6], INVALIDO_12),
+    # parada que nao e texto (o JS convertia ["erro"] em "erro" e perdia a parada fatal)
+    ("validarRetornoDownload", [_ret(1, [_it("1", "ok", 1), _it("2", "pendente", 0)],
+                                     parada=["erro"], codigo=1), ["1", "2"], 6], INVALIDO_12),
+    ("validarRetornoDownload", [_ret(1, [_it("1", "ok", 1), _it("2", "pendente", 0)],
+                                     parada={"toString": None}, codigo=1), ["1", "2"], 6],
+     INVALIDO_12),
+    # parada no orcamento sem ter gasto a concessao
+    ("validarRetornoDownload", [_ret(0, [_it("1", "pendente", 0), _it("2", "pendente", 0)],
+                                     parada="orcamento", codigo=11), ["1", "2"], 6], INVALIDO_12),
+    # sinalServidor e obrigatorio (um 429 recuperado nao pode sumir na copia)
+    ("validarRetornoDownload", [{k: v for k, v in _ret(2, [_it("1", "ok", 1),
+                                                           _it("2", "ok", 1)]).items()
+                                 if k != "sinalServidor"}, ["1", "2"], 6], INVALIDO_12),
+    # erro vazio do item vira "falhou" nos dois
+    ("validarRetornoDownload", [_ret(3, [dict(_it(2, "falhou", 3), erro=""),
+                                         _it("1", "cache", 0)], codigo=10), ["1", "2"], 6],
+     _valido(ok=["1"], falhou=["2"], pedidos=3)),
     # invalido com mensagem do programa: a mensagem segue para os problemas
     ("validarRetornoDownload", [_ret(0, [], parada="erro", codigo=1,
                                      erro="erro de disco em 'X': sem espaco"), ["1", "2"], 6],
@@ -616,6 +642,11 @@ VETORES = [
     ("validarRetornoLeitor", [{"paginas": [_pag(assentos=[{"tipoAssento": "b",
                                                             "transcricao": "t",
                                                             "pessoas": [{"nome": "  "}]}])]},
+                              ["117", "118"]],
+     _leitor_vazio("pagina 117: assento malformado")),
+    ("validarRetornoLeitor", [{"paginas": [_pag(assentos=[{"tipoAssento": "b",
+                                                            "transcricao": "t",
+                                                            "pessoas": [{"nome": "\u0301"}]}])]},
                               ["117", "118"]],
      _leitor_vazio("pagina 117: assento malformado")),
     # repetida depois de uma copia malformada: os dois problemas ficam registados

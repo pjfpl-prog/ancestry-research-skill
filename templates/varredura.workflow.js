@@ -280,7 +280,7 @@ function textoAlvo(v, nome, obrigatorio) {
   // Comprimento em code points, como o len() do Python: em unidades UTF-16 um
   // caractere fora do plano basico contava 2 e os dois maestros divergiam.
   if (typeof v !== 'string' || Array.from(v).length > 120 ||
-    (obrigatorio && aparar(v) === '') || !semControle(v)) {
+    (obrigatorio && norm(v) === '') || !semControle(v)) {
     falha('alvo.' + nome + ' invalido')
   }
   return v
@@ -539,8 +539,15 @@ function tentarId(v) {
  * "interrompido" ou "erro" (disco cheio no meio do lote, por exemplo).
  * `orcamentoEsgotado` marca a parada no orcamento do proprio lote.
  */
+/** Corta em `n` code points (o Python corta assim; slice cortaria unidades UTF-16). */
+function cortar(s, n) {
+  const cp = Array.from(s)
+  return cp.length > n ? cp.slice(0, n).join('') : s
+}
+
 function validarRetornoDownload(ret, idsLote, concedido) {
-  const erroDoPrograma = ehObjeto(ret) && typeof ret.erro === 'string' ? ret.erro : null
+  const erroDoPrograma = ehObjeto(ret) && typeof ret.erro === 'string' && ret.erro !== ''
+    ? ret.erro : null
   const erros = Object.create(null)
   for (const id of idsLote) erros[id] = 'retorno do baixador invalido'
   const invalido = {
@@ -549,8 +556,12 @@ function validarRetornoDownload(ret, idsLote, concedido) {
   }
   if (!ehObjeto(ret)) return invalido
   if (ret.versao !== 1 || ret.tipo !== 'alta' || ret.orcamento !== concedido) return invalido
-  const parada = ret.parada === undefined ? undefined : ret.parada
-  if (parada !== null && CODIGO_DA_PARADA[parada] === undefined) return invalido
+  if (!('parada' in ret) || !('sinalServidor' in ret)) return invalido
+  const parada = ret.parada
+  // Texto e chave propria do mapa: um vetor ["erro"] virava "erro" na consulta e
+  // escapava da parada fatal; um objeto com toString estranho lancava.
+  if (parada !== null && (typeof parada !== 'string' ||
+    !Object.prototype.hasOwnProperty.call(CODIGO_DA_PARADA, parada))) return invalido
   const codigoEsperado = parada === null ? null : CODIGO_DA_PARADA[parada]
   if (parada === null ? (ret.codigo !== 0 && ret.codigo !== 10) : ret.codigo !== codigoEsperado) {
     return invalido
@@ -577,7 +588,8 @@ function validarRetornoDownload(ret, idsLote, concedido) {
     somaTentativas += tent
     estadoDe[id] = item.estado
     if (item.estado === 'falhou') {
-      errosItem[id] = typeof item.erro === 'string' ? item.erro.slice(0, 300) : 'falhou'
+      errosItem[id] = typeof item.erro === 'string' && item.erro !== ''
+        ? cortar(item.erro, 300) : 'falhou'
     }
   }
   if (Object.keys(estadoDe).length !== idsLote.length) return invalido
@@ -587,6 +599,8 @@ function validarRetornoDownload(ret, idsLote, concedido) {
   if (temPendente && parada === null) return invalido
   if (ret.codigo === 0 && (temFalha || temPendente)) return invalido
   if (ret.codigo === 10 && (!temFalha || temPendente)) return invalido
+  // O programa so para no orcamento quando gastou a concessao inteira.
+  if (parada === 'orcamento' && ped !== concedido) return invalido
   const sinalBruto = ret.sinalServidor
   if (sinalBruto !== null && sinalBruto !== undefined && typeof sinalBruto !== 'string') {
     return invalido
@@ -616,7 +630,7 @@ function textos(v) {
 }
 
 function normalizarPessoa(p) {
-  if (!ehObjeto(p) || typeof p.nome !== 'string' || aparar(p.nome) === '') return null
+  if (!ehObjeto(p) || typeof p.nome !== 'string' || norm(p.nome) === '') return null
   return {
     nome: p.nome,
     papel: textoOuVazio(p.papel),
@@ -993,7 +1007,7 @@ async function maestro(h) {
         errosDownload[id] = d.erros[id]
       }
       for (const id of d.pendente) naoDespachadas.push(id)
-      const doPrograma = d.erro ? ' (' + d.erro.slice(0, 200) + ')' : ''
+      const doPrograma = d.erro ? ' (' + cortar(d.erro, 200) + ')' : ''
       if (!d.valido) {
         estado.parada = { motivo: 'retorno_invalido', sinal: null, lote: i }
         problemas.push('lote ' + i + ': retorno do baixador invalido; downloads suspensos' +
@@ -1012,7 +1026,9 @@ async function maestro(h) {
       if (k + 1 < bloco.length) ramos.push(() => cadeia(bloco, k + 1))
       await parallel(ramos)
     } catch (e) {
-      problemas.push('erro na cadeia de downloads')
+      // Falha da propria orquestracao: nenhum download mais nesta rodada.
+      if (!estado.parada) estado.parada = { motivo: 'erro', sinal: null, lote: bloco[k] }
+      problemas.push('erro na cadeia de downloads; downloads suspensos')
     }
   }
 
@@ -1062,7 +1078,8 @@ async function maestro(h) {
   for (const [tipo, ids] of tipos) {
     for (const id of ids) {
       pendencias.push({ fileId: id, indice: lista.inicio + ordem[id], tipo,
-        erro: tipo === 'falhaDownload' ? (errosDownload[id] || null) : null })
+        erro: tipo === 'falhaDownload' && errosDownload[id] !== undefined
+          ? errosDownload[id] : null })
     }
   }
   pendencias.sort((a, b) => a.indice - b.indice)
