@@ -105,6 +105,9 @@ SORT_FIELDS = ("relevance", "reference_code", "title", "dateInitial", "dateFinal
 # Pausa entre pedidos: o DigitArq e servico publico, nao o martele.
 DEFAULT_DELAY = 0.5
 MAX_RETRIES = 3
+# Piso da espera antes de repetir um pedido de metadados que falhou (429, 5xx, rede),
+# para nao sobrecarregar o servico mesmo com --delay 0. Dobra a cada tentativa.
+ESPERA_MINIMA_RETENTATIVA = 1.0
 
 # Assinaturas de ficheiro de imagem (JPEG, PNG, TIFF LE/BE, GIF, BMP, WEBP=RIFF).
 IMAGE_MAGIC = (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"II*\x00", b"MM\x00*",
@@ -268,7 +271,10 @@ def _get_json(session, url, params=None, delay=DEFAULT_DELAY):
     GET que devolve JSON, com timeout e uma retentativa educada em 429/5xx.
     Levanta DigitarqError (nunca SystemExit: o modulo tem de ser importavel).
     """
-    espera = delay
+    # O tempo antes de uma nova tentativa comeca no --delay, mas nunca abaixo de
+    # ESPERA_MINIMA_RETENTATIVA: com --delay 0 ele comecava em 0 e dobrava para 0, e as
+    # tentativas em 429/5xx saiam em sequencia, justamente quando o servidor pedia calma.
+    espera = max(delay, ESPERA_MINIMA_RETENTATIVA)
     ultimo = ""
     for tentativa in range(1, MAX_RETRIES + 1):
         try:

@@ -117,3 +117,73 @@ def test_file_id_tem_de_ser_numerico(fid, tmp_path):
 def test_url_tem_de_ser_http(tmp_path):
     with pytest.raises(ValueError):
         it.download("ftp://exemplo/x.jpg", str(tmp_path / "a.jpg"))
+
+
+
+# --------------------------------------------------------------------------- #
+# Issue #2: ligacao que cai a meio do download
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def servidor_que_corta():
+    """Servidor HTTP local (127.0.0.1) que anuncia o corpo inteiro e fecha a ligacao a
+    meio, como o teste do Marcos na issue #2."""
+    import http.server
+    import io as _io
+    import threading
+
+    buf = _io.BytesIO()
+    Image.new("RGB", (60, 60), "red").save(buf, format="JPEG")
+    corpo = buf.getvalue()
+
+    class Tratador(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 - nome imposto pelo http.server
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(corpo)))
+            self.end_headers()
+            self.wfile.write(corpo[:len(corpo) // 2])
+            self.wfile.flush()
+            self.close_connection = True
+
+        def log_message(self, *args):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Tratador)
+    fio = threading.Thread(target=srv.serve_forever, daemon=True)
+    fio.start()
+    try:
+        yield "http://127.0.0.1:%d/x.jpg" % srv.server_address[1]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_ligacao_que_cai_a_meio_e_erro_sem_traceback(servidor_que_corta, tmp_path, capsys):
+    # Antes: http.client.IncompleteRead (que nao e OSError) escapava do main() e saia
+    # traceback em vez da linha ERRO: e do codigo 2.
+    destino = tmp_path / "trunc.jpg"
+    url = servidor_que_corta + "?token=SEGREDO"
+    assert it.main(["download", "--url", url, "-o", str(destino)]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("ERRO: download incompleto")
+    assert "SEGREDO" not in err, "a parte da URL com a chave nao vai para a mensagem"
+    assert list(tmp_path.iterdir()) == []
+
+
+class RespostaComCabecalhos(RespostaFalsa):
+    def __init__(self, corpo, cabecalhos):
+        super().__init__(corpo)
+        self.headers = cabecalhos
+
+
+def test_corpo_menor_que_o_content_length_nao_e_gravado(monkeypatch, tmp_path):
+    import io as _io
+    buf = _io.BytesIO()
+    Image.new("RGB", (5, 5), "red").save(buf, format="JPEG")
+    corpo = buf.getvalue()
+    resp = RespostaComCabecalhos(corpo, {"Content-Length": str(len(corpo) + 50)})
+    monkeypatch.setattr(it.urllib.request, "urlopen", lambda *a, **k: resp)
+    with pytest.raises(RuntimeError) as e:
+        it.download("https://exemplo/x.jpg", str(tmp_path / "a.jpg"))
+    assert "anunciados" in str(e.value)
+    assert list(tmp_path.iterdir()) == []
