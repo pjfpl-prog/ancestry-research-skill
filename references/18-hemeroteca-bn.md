@@ -32,9 +32,10 @@ documento trata só do como.
 
 Duas coisas que mudam a estratégia:
 
-1. **A busca é por frase exata quando se usa aspas.** Sem aspas, ou com as aspas mal
-   codificadas, vira "páginas com todas as palavras, em qualquer lugar" (§6.2, a armadilha mais
-   cara deste acervo). Se ignora acento e como o índice se compara ao texto do PDF são
+1. **A busca é por frase exata quando o termo vai entre aspas codificadas.** Sem aspas, ou com
+   as aspas mal codificadas, vira "páginas com todas as palavras, em qualquer lugar" (§6.2, a
+   armadilha mais cara deste acervo). Quem põe as aspas e o `%20` é o script: passe o termo em
+   texto simples. Se ignora acento e como o índice se compara ao texto do PDF são
    comportamentos medidos do serviço, e por isso estão datados no §6.
 2. **O OCR erra muito** em tipografia antiga: nome quebrado ("Mar ia Sou za"), palavras coladas,
    letras trocadas. Isso é o material, não defeito seu.
@@ -46,7 +47,9 @@ Duas coisas que mudam a estratégia:
 1. **Mapear** (só no navegador): descobrir em que periódicos e décadas o `TERMO` aparece, e
    anotar o `bib` de cada título. É o passo que nenhum script faz (ver §6.1).
 2. **Listar** (a frio): por título, as edições com ocorrência,
-   `python scripts/hemeroteca_bn.py edicoes <BIB> "TERMO" --json`.
+   `python scripts/hemeroteca_bn.py edicoes <BIB> "TERMO" --json`. O termo vai em texto simples
+   (`"Maria Souza"`), sem aspas dentro nem `%20`: o script envia `%22Maria%20Souza%22` e recusa
+   termo já codificado ou entre aspas, que buscaria outra coisa e devolveria lista vazia.
 3. **Coletar**: baixar a edição em PDF, achar a página pelo texto OCR, extrair a página (PDF
    isolado, PNG, texto, recorte) e registrar numa tabela: termo, título, ano, edição, página, URL
    de origem, sha256 do arquivo inteiro, status. **A edição inteira é o original recebido**;
@@ -78,18 +81,23 @@ registro.
 O acervo é público e gratuito, mantido com dinheiro público. Coletar com educação é o que mantém o
 acesso funcionando:
 
-- **Um pedido por vez por servidor.** O script não paraleliza dentro de um processo e pausa entre
-  pedidos da mesma sessão. Isso **não** coordena processos diferentes: se vários scripts seus
-  coletam ao mesmo tempo, a carga que o servidor sente é a soma, e a trava por host é sua.
+- **Um pedido por vez por servidor.** O script não paraleliza dentro de um processo, e a pausa vale
+  também de uma execução para a seguinte: ele guarda a hora do último pedido a cada servidor na
+  pasta temporária do sistema, e a próxima execução espera a sua vez. Isso **não** coordena
+  processos que correm ao mesmo tempo: se vários scripts seus coletam juntos, a carga que o
+  servidor sente é a soma. Não os lance em paralelo.
 - **Intervalo entre pedidos, sorteado.** A razão é não sobrecarregar um serviço público. O
   intervalo nunca fica abaixo de `--delay`, e o sorteio espalha os pedidos no tempo, para que
   várias coletas com o mesmo `--delay` não cheguem ao servidor no mesmo instante. O script sorteia
   entre `--delay` e o dobro; para coleta longa, suba a base para 6 a 8 segundos e acrescente uma
   pausa longa a cada dezena de pedidos. Declare antes de começar quantas edições vai pedir, e **pare** se o
   servidor responder 429 ou 5xx repetidos: isso é o servidor a pedir para parar, não um obstáculo.
+  O script respeita `Retry-After` de até 120 s e mostra cada espera; se o servidor pedir mais que
+  isso, ele para e diz.
 - **Identifique-se com honestidade.** O script se apresenta como `hemeroteca-bn-cli/1.0`, com o
-  endereço do projeto, e manda o `Referer` do visualizador no pedido do PDF. Não troque por um
-  User-Agent de navegador para passar: se a BN recusar a identificação, registre o fato no §6.6.
+  endereço do projeto, e não declara origem que não visitou (não manda `Referer`; ver §6.3). Não
+  troque por um User-Agent de navegador para passar: se a BN recusar a identificação, registre o
+  fato no §6.6.
 - **Não burle CAPTCHA.** Se o caminho exige CAPTCHA, ou você resolve à mão, ou aquele material fica
   fora da sua cobertura e você **declara isso**. O script não toca no visualizador oficial.
 - **Termos e direitos.** Os textos da BN que lemos tratam de direito autoral, não de acesso por
@@ -229,6 +237,9 @@ https://hemeroteca-pdf.bn.gov.br/<BIB_SEM_SUFIXO>/per<BIB_SEM_SUFIXO>_<ANO>_<EDI
   numa edição de 1921: 6 páginas, imagem de 2.940 px de largura, ~120 dpi. O script só publica o
   ficheiro no destino depois de conferir `%PDF-` no início, `%%EOF` no fim e, se o PyMuPDF estiver
   instalado, a abertura; download truncado ou página de erro não chegam ao destino.
+- **Pedido.** Só HTTP 200 é gravado (um 206, parcial, não), sem seguir redirecionamento. Sem
+  `Referer`: medido em 18/12/2026, com o User-Agent do script, o servidor respondeu igual com e
+  sem ele (206 e `%PDF-1.4` nos primeiros 2.048 bytes, um pedido por caso).
 - **Nem todo título tem PDF.** O Jornal do Brasil (`030015`) devolve 404 sistematicamente; revistas
   ilustradas também. 404 aqui **não prova** que a edição não existe: resta o visualizador, página a
   página, com CAPTCHA resolvido por gente. O script recusa gravar o que não começa por `%PDF-`.

@@ -44,10 +44,11 @@ O que este utilitario nao faz, de proposito:
   * nao descobre em que periodicos um termo aparece (a busca global da BN so roda
     no navegador; o bib vem de la, ou do catalogo);
   * nao resolve nem contorna CAPTCHA;
-  * nao faz pedidos em paralelo DENTRO de um processo e pausa, com intervalo
-    sorteado, entre pedidos da mesma sessao. A coordenacao entre processos
-    concorrentes (varios scripts contra o mesmo servidor) e responsabilidade de
-    quem os lanca: a carga que o servidor sente e a soma.
+  * nao faz pedidos em paralelo DENTRO de um processo. A pausa sorteada vale
+    entre pedidos ao mesmo servidor tambem de uma execucao para a seguinte: o
+    script guarda a hora do ultimo pedido por servidor na pasta temporaria do
+    sistema. Processos que correm AO MESMO TEMPO nao se coordenam: a carga que o
+    servidor sente e a soma, e nao os lance em paralelo.
 
 --- COBERTURA, LEIA ANTES DE CONFIAR NO RESULTADO -----------------------------
   * A lista de edicoes vem inteira numa resposta (nao ha paginacao). Zero linhas
@@ -76,6 +77,7 @@ import glob
 import hashlib
 import html as _html
 import json
+import math
 import os
 import random
 import re
@@ -83,6 +85,7 @@ import sys
 import tempfile
 import time
 import unicodedata
+from urllib.parse import urlsplit
 
 import requests
 
@@ -93,14 +96,20 @@ PDF_URL = "https://hemeroteca-pdf.bn.gov.br/{bib}/per{bib}_{ano}_{edicao}.pdf"
 DEFAULT_TIMEOUT = 120      # segundos SEM DADOS antes de desistir (nao e prazo total)
 DEFAULT_DELAY = 4.0        # base da pausa sorteada entre pedidos (ver _pausar)
 MAX_RETRIES = 3
+# Retry-After acima disto e o servidor a pedir para parar: o script para e diz,
+# em vez de dormir horas em silencio (o guia manda parar em 429 repetido).
+RETRY_AFTER_MAX = 120.0
+# Pasta da hora do ultimo pedido por servidor (None = pasta temporaria do sistema).
+RITMO_DIR = None
 # Uma edicao tem 5 a 30 MB. O teto existe porque o timeout do requests mede espera
 # por dados, nao duracao: um servidor que nunca pare de mandar bytes ocuparia o
 # disco sem nunca disparar o timeout.
 MAX_PDF_BYTES = 300 * 1024 * 1024
 # Identificacao honesta: nome da ferramenta e endereco do projeto, para que a BN
-# saiba quem pede. Medido em 09/12/2026: a lista de ocorrencias e o servidor de
-# PDF atendem este User-Agent igual a um navegador (mesmas edicoes, PDF integro).
-# Se um dia a BN recusar, registre data e status no guia 18 §6.6.
+# saiba quem pede. Medido em 09/12/2026: a lista de ocorrencias atende este
+# User-Agent igual a um navegador (mesmas edicoes), e o servidor de PDF respondeu
+# 206 aos primeiros 2.048 bytes. Se um dia a BN recusar, registre data e status no
+# guia 18 §6.6.
 USER_AGENT = ("hemeroteca-bn-cli/1.0 "
               "(+https://github.com/pjfpl-prog/ancestry-research-skill)")
 
@@ -158,35 +167,80 @@ def _sessao():
     return s
 
 
-def _pausar(delay):
+def _ficheiro_ritmo(url):
+    host = (urlsplit(url).hostname or "desconhecido").lower()
+    nome = "hemeroteca-bn-ritmo-%s.txt" % re.sub(r"[^a-z0-9.-]", "_", host)
+    return os.path.join(RITMO_DIR or tempfile.gettempdir(), nome)
+
+
+def _ultimo_pedido(caminho):
+    try:
+        with open(caminho, encoding="ascii") as fh:
+            valor = float(fh.read().strip())
+    except (OSError, ValueError):
+        return None
+    return valor if math.isfinite(valor) else None
+
+
+def _marcar_pedido(caminho):
+    """Grava a hora do pedido (melhor esforco: sem gravar, vale a pausa da sessao)."""
+    try:
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(caminho), prefix=".ritmo.", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="ascii") as fh:
+            fh.write("%.3f" % time.time())
+        os.replace(tmp, caminho)
+    except OSError:
+        pass
+
+
+def _pausar(session, url, delay):
     """
-    Pausa SORTEADA entre pedidos da mesma sessao, entre `delay` e o dobro. Existe
-    para nao sobrecarregar um servidor publico: garante pelo menos `delay` entre
-    pedidos, e o sorteio espalha os pedidos no tempo, para que varias coletas com
-    o mesmo `--delay` nao cheguem ao servidor no mesmo instante. `delay=0`
-    desliga (testes).
+    Pausa SORTEADA entre pedidos ao mesmo servidor, entre `delay` e o dobro,
+    contada desde o ultimo pedido, nesta execucao ou numa anterior (a hora fica
+    num ficheiro por servidor na pasta temporaria). Existe para nao sobrecarregar
+    um servidor publico: garante pelo menos `delay` entre pedidos, e o sorteio
+    espalha os pedidos no tempo, para que varias coletas com o mesmo `--delay` nao
+    cheguem ao servidor no mesmo instante. Antes a pausa so valia dentro de uma
+    execucao, e um laco de `pdf` mandava os pedidos em sequencia, sem intervalo.
+    `delay=0` desliga (testes).
     """
-    if delay and delay > 0:
-        time.sleep(random.uniform(delay, delay * 2))
+    if not delay or delay <= 0:
+        return
+    alvo = random.uniform(delay, delay * 2)
+    ultimo = _ultimo_pedido(_ficheiro_ritmo(url))
+    agora = time.time()
+    if ultimo is not None and ultimo <= agora:
+        espera = alvo - (agora - ultimo)
+    elif ultimo is not None or getattr(session, "hemeroteca_pedidos", 0):
+        espera = alvo  # relogio do ficheiro no futuro, ou ficheiro que nao grava
+    else:
+        espera = 0
+    if espera > 0:
+        time.sleep(espera)
 
 
 def _sleep_from_retry_after(resp, fallback):
     """
-    Respeita Retry-After em segundos OU em data HTTP (RFC 9110, 10.2.3); a versao
-    so com float tratava a data como ausente e voltava antes do prazo pedido.
+    Respeita Retry-After em segundos OU em data HTTP (RFC 9110, 10.2.3). Valor
+    nao finito, negativo ou ilegivel vale `fallback`; acima de RETRY_AFTER_MAX o
+    script PARA (HemerotecaError) em vez de dormir horas sem dizer nada.
     """
     valor = (resp.headers.get("Retry-After") or "").strip()
     if not valor:
         return fallback
     try:
-        return max(float(valor), fallback)
+        segundos = float(valor)
     except ValueError:
-        pass
-    try:
-        quando = email.utils.parsedate_to_datetime(valor)
-        return max(quando.timestamp() - time.time(), fallback)
-    except (TypeError, ValueError, OverflowError):
+        try:
+            segundos = email.utils.parsedate_to_datetime(valor).timestamp() - time.time()
+        except (TypeError, ValueError, OverflowError):
+            return fallback
+    if not math.isfinite(segundos) or segundos < 0:
         return fallback
+    if segundos > RETRY_AFTER_MAX:
+        raise HemerotecaError("o servidor pediu para esperar %d s (Retry-After); pare e "
+                              "retome depois" % segundos)
+    return max(segundos, fallback)
 
 
 def _get(session, url, delay=DEFAULT_DELAY, stream=False, referer=None):
@@ -198,38 +252,50 @@ def _get(session, url, delay=DEFAULT_DELAY, stream=False, referer=None):
     espera = max(delay, 1.0)
     ultimo = ""
     headers = {"Referer": referer} if referer else None
+    ritmo = _ficheiro_ritmo(url)
     for tentativa in range(1, MAX_RETRIES + 1):
-        # A primeira versao definia a pausa e nunca a chamava: `--delay` nao
-        # fazia nada. A pausa vale a partir do SEGUNDO pedido da sessao.
-        if getattr(session, "hemeroteca_pedidos", 0):
-            _pausar(delay)
+        _pausar(session, url, delay)
         try:
-            resp = session.get(url, timeout=DEFAULT_TIMEOUT, stream=stream, headers=headers)
+            # Sem seguir redirecionamento: um 3xx seguido sozinho seria um segundo
+            # pedido sem pausa. Medido em 09/12/2026: lista e PDF nao redirecionam.
+            resp = session.get(url, timeout=DEFAULT_TIMEOUT, stream=stream, headers=headers,
+                               allow_redirects=False)
         except requests.exceptions.SSLError as exc:
+            _marcar_pedido(ritmo)
             dica = ("" if getattr(session, "hemeroteca_truststore", True)
                     else " (instale `truststore`, Python 3.10+: o certificado da BN nao e "
                          "validado pelo pacote de certificados do Python)")
             raise HemerotecaError("erro TLS ao contactar %s: %s%s" % (url, exc, dica)) from None
         except requests.exceptions.Timeout:
+            _marcar_pedido(ritmo)
             ultimo = "tempo esgotado (timeout)"
         except requests.exceptions.RequestException as exc:
+            _marcar_pedido(ritmo)
             ultimo = "erro de rede: %s" % exc
         else:
+            _marcar_pedido(ritmo)
             try:
                 session.hemeroteca_pedidos += 1
             except (AttributeError, TypeError):
                 session.hemeroteca_pedidos = 1
+            if 300 <= resp.status_code < 400:
+                resp.close()
+                raise HemerotecaError("HTTP %s (redirecionamento) em %s; o script nao segue "
+                                      "redirecionamentos" % (resp.status_code, url))
             if resp.status_code == 429 or 500 <= resp.status_code < 600:
                 ultimo = "HTTP %s" % resp.status_code
+                resp.close()  # antes: se o Retry-After mandar parar, nada fica aberto
                 pausa = _sleep_from_retry_after(resp, espera)
-                resp.close()
                 if tentativa < MAX_RETRIES:
+                    sys.stderr.write("HTTP %s em %s; nova tentativa em %.0f s\n"
+                                     % (resp.status_code, url, pausa))
                     time.sleep(pausa)
                     espera *= 2
                     continue
             else:
                 return resp
         if tentativa < MAX_RETRIES:
+            sys.stderr.write("%s; nova tentativa em %.0f s\n" % (ultimo, espera))
             time.sleep(espera)
             espera *= 2
     raise HemerotecaError("falhou %d vezes ao contactar %s (%s)" % (MAX_RETRIES, url, ultimo))
@@ -348,6 +414,23 @@ def listar_edicoes(session, bib, termo, delay=DEFAULT_DELAY):
 # --------------------------------------------------------------------------- #
 # PDF da edicao
 # --------------------------------------------------------------------------- #
+def _importar_fitz():
+    """
+    O PyMuPDF pelo nome `pymupdf` (existe desde a 1.24, o piso do requirements). O
+    nome antigo `fitz` imprime um aviso de obsolescencia no STDOUT nas versoes
+    recentes, e esse aviso estragava o JSON de `paginas --json`. Devolve None se
+    nao estiver instalado.
+    """
+    try:
+        import pymupdf as fitz
+    except ImportError:
+        try:
+            import fitz  # PyMuPDF antigo, sem o nome pymupdf
+        except ImportError:
+            return None
+    return fitz
+
+
 def _pdf_integro(caminho):
     """
     Um PDF que chegou inteiro termina em %%EOF (nos ultimos bytes) e, se o PyMuPDF
@@ -364,15 +447,56 @@ def _pdf_integro(caminho):
         return False
     if b"%%EOF" not in cauda:
         return False
-    try:
-        import fitz
-    except ImportError:
+    fitz = _importar_fitz()
+    if fitz is None:
         return True
     try:
         with fitz.open(caminho) as doc:
             return len(doc) > 0
     except Exception:  # noqa: BLE001 - qualquer falha de abertura e "nao integro"
         return False
+
+
+# No Windows o os.rename recusa destino existente e e atomico; nos outros sistemas
+# ele substitui, por isso la a publicacao usa os.link (ver _publicar).
+_PUBLICAR_COM_RENAME = os.name == "nt"
+
+
+def _publicar(temporario, destino, sobrescrever):
+    """
+    Move o temporario para o destino. Sem `sobrescrever`, levanta FileExistsError
+    se o destino existir, inclusive se apareceu durante o download; nunca ha
+    "conferir e depois trocar". Windows: os.rename. Outros: os.link e, sem hard
+    link, reserva do nome com O_EXCL antes do os.replace (mesmo desenho do
+    digitarq.py).
+    """
+    if sobrescrever:
+        os.replace(temporario, destino)
+        return
+    if _PUBLICAR_COM_RENAME:
+        os.rename(temporario, destino)
+        return
+    try:
+        os.link(temporario, destino)
+    except FileExistsError:
+        raise
+    except (OSError, NotImplementedError, AttributeError):
+        fd = os.open(destino, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0))
+        os.close(fd)
+        try:
+            os.replace(temporario, destino)
+        except OSError:
+            try:
+                if os.path.getsize(destino) == 0:
+                    os.remove(destino)  # a reserva vazia e nossa
+            except OSError:
+                pass
+            raise
+        return
+    try:
+        os.remove(temporario)
+    except OSError:
+        pass
 
 
 def baixar_edicao(session, bib, ano, edicao, destino, delay=DEFAULT_DELAY, force=False,
@@ -393,19 +517,26 @@ def baixar_edicao(session, bib, ano, edicao, destino, delay=DEFAULT_DELAY, force
     """
     url = url_pdf(bib, ano, edicao)
     destino = os.path.abspath(destino)
-    if os.path.exists(destino) and not force:
+    if os.path.isdir(destino):
+        raise HemerotecaError("'%s' e uma pasta; indique o ficheiro de saida (.pdf). Nada "
+                              "foi pedido." % destino)
+    if os.path.lexists(destino) and not force:
         raise HemerotecaError("'%s' ja existe. Use --force para sobrescrever." % destino)
 
-    referer = LEITOR_URL + "?bib=" + validar_bib(bib)
-    resp = _get(session, url, delay=delay, stream=True, referer=referer)
+    # Sem Referer: medido em 18/12/2026, o servidor de PDF responde igual com e sem
+    # ele, e mandar a pagina do visualizador como origem seria declarar uma visita
+    # que nao houve.
+    resp = _get(session, url, delay=delay, stream=True)
     fd = None
     parcial = None
     try:
         if resp.status_code == 404:
             raise HemerotecaError("HTTP 404 em %s: esta edicao nao tem PDF publico (o titulo "
                                   "pode existir so no visualizador com CAPTCHA)" % url)
-        if not resp.ok:
-            raise HemerotecaError("HTTP %s ao baixar %s" % (resp.status_code, url))
+        if resp.status_code != 200:
+            # So 200: um 206 (parcial) ou outro 2xx passava em `resp.ok`.
+            raise HemerotecaError("HTTP %s ao baixar %s; nada foi gravado" % (resp.status_code,
+                                                                               url))
         ctype = (resp.headers.get("Content-Type") or "").lower()
         if "html" in ctype:
             raise HemerotecaError("a resposta de %s e HTML, nao PDF. Nada foi gravado." % url)
@@ -445,12 +576,11 @@ def baixar_edicao(session, bib, ano, edicao, destino, delay=DEFAULT_DELAY, force
         if not _pdf_integro(parcial):
             raise HemerotecaError("o PDF de %s chegou incompleto ou nao abre (%d bytes). "
                                   "Nada foi gravado no destino." % (url, total))
-        if os.path.exists(destino) and not force:
-            # apareceu entre a verificacao inicial e agora (outro processo)
-            raise HemerotecaError("'%s' passou a existir durante o download; nada foi "
-                                  "sobrescrito." % destino)
         try:
-            os.replace(parcial, destino)
+            _publicar(parcial, destino, force)
+        except FileExistsError:
+            raise HemerotecaError("'%s' passou a existir durante o download; nada foi "
+                                  "sobrescrito." % destino) from None
         except OSError as exc:
             raise HemerotecaError("erro ao gravar '%s': %s" % (destino, exc)) from None
         parcial = None
@@ -479,6 +609,10 @@ def normalizar(texto):
     de casar com "souza", e o OCR da BN e insensivel a acento.
     """
     t = (texto or "").replace("-\n", "").replace("\n", " ")
+    # Todas as variantes de apostrofo saem ANTES do NFKD: o NFKD nao converte o
+    # tipografico (U+2019) e o encode o apagava, mas o ASCII ficava, e "Sant'Anna"
+    # nao casava com "Sant\u2019Anna" (autocorrecao do telemovel, OCR).
+    t = re.sub("['`\u2018\u2019\u02bc\u00b4]", "", t)
     t = unicodedata.normalize("NFKD", t).encode("ascii", "ignore").decode("ascii")
     return re.sub(r"\s+", " ", t.lower())
 
@@ -525,11 +659,10 @@ def palavra_distintiva(termo):
 
 
 def _abrir_fitz():
-    try:
-        import fitz
-    except ImportError:
+    fitz = _importar_fitz()
+    if fitz is None:
         raise HemerotecaError("PyMuPDF nao instalado: pip install -r "
-                              "scripts/requirements-hemeroteca.txt") from None
+                              "scripts/requirements-hemeroteca.txt")
     return fitz
 
 
@@ -634,54 +767,80 @@ def extrair_pagina(caminho_pdf, pagina, pasta, termo=None, largura_png=1700,
     origem = os.path.splitext(os.path.basename(caminho_pdf))[0]
     base = os.path.join(pasta, "%s_p%02d" % (origem, n))
     alvos = [base + ".pdf", base + ".png", base + ".txt"]
-    recortes_velhos = sorted(glob.glob(glob.escape(base) + "_recorte*.png"))
+    # So os recortes desta extracao (nome exato _recorteN.png): o glob largo pegava
+    # tambem ficheiros alheios com o mesmo comeco de nome.
+    padrao_recorte = re.compile(re.escape(os.path.basename(base)) + r"_recorte(\d+)\.png$")
+    recortes_velhos = sorted(c for c in glob.glob(glob.escape(base) + "_recorte*.png")
+                             if padrao_recorte.match(os.path.basename(c)))
     existentes = [a for a in alvos if os.path.exists(a)] + recortes_velhos
     if existentes and not force:
         raise HemerotecaError("ja existe %s; use --force para sobrescrever" % existentes[0])
-    # Com force, os recortes da extracao anterior saem ANTES de gravar: senao uma
-    # segunda passagem com menos ocorrencias deixava recorte2/recorte3 velhos na
-    # pasta, e o "recortes=1" devolvido contradizia os ficheiros.
-    for velho in recortes_velhos:
-        try:
-            os.remove(velho)
-        except OSError as exc:
-            raise HemerotecaError("nao consegui apagar %s: %s" % (velho, exc)) from None
 
-    gravados = []
-    ocorrencias = 0
-    with _abrir_pdf(fitz, caminho_pdf) as doc:
-        if n < 1 or n > len(doc):
-            raise HemerotecaError("pagina %d fora do PDF (1 a %d)" % (n, len(doc)))
-        pg = doc[n - 1]
+    # Tudo e gerado em temporarios e so no fim troca de lugar; os recortes velhos que
+    # sobram saem DEPOIS. Antes, com --force, os recortes velhos eram apagados antes
+    # de conferir a pagina, e uma pagina inexistente ou um PDF invalido deixava o
+    # usuario sem eles.
+    temporarios = {}
+
+    def temporario(final):
         os.makedirs(pasta, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=pasta, prefix=".hb-extrair-",
+                                   suffix=os.path.splitext(final)[1])
+        os.close(fd)
+        temporarios[final] = tmp
+        return tmp
 
-        uma = fitz.open()
-        uma.insert_pdf(doc, from_page=n - 1, to_page=n - 1)
-        uma.save(base + ".pdf", garbage=3, deflate=True)
-        uma.close()
-        gravados.append(base + ".pdf")
+    ocorrencias = 0
+    try:
+        with _abrir_pdf(fitz, caminho_pdf) as doc:
+            if n < 1 or n > len(doc):
+                raise HemerotecaError("pagina %d fora do PDF (1 a %d)" % (n, len(doc)))
+            pg = doc[n - 1]
 
-        # ~100 dpi numa pagina de jornal: legivel e cabe no disco. Pagina de revista
-        # muito grande estoura o limite interno do MuPDF; o teto de zoom protege.
-        zoom = min(1.5, float(largura_png) / max(pg.rect.width, 1))
-        pg.get_pixmap(matrix=fitz.Matrix(zoom, zoom)).save(base + ".png")
-        gravados.append(base + ".png")
+            uma = fitz.open()
+            uma.insert_pdf(doc, from_page=n - 1, to_page=n - 1)
+            uma.save(temporario(base + ".pdf"), garbage=3, deflate=True)
+            uma.close()
 
-        with open(base + ".txt", "w", encoding="utf-8") as fh:
-            fh.write(pg.get_text())
-        gravados.append(base + ".txt")
+            # ~100 dpi numa pagina de jornal: legivel e cabe no disco. Pagina de revista
+            # muito grande estoura o limite interno do MuPDF; o teto de zoom protege.
+            zoom = min(1.5, float(largura_png) / max(pg.rect.width, 1))
+            pg.get_pixmap(matrix=fitz.Matrix(zoom, zoom)).save(temporario(base + ".png"))
 
-        if termo:
-            caixas = _caixas_do_termo(pg, padrao_do_termo(termo), fitz)
-            ocorrencias = len(caixas)
-            w_, h_ = pg.rect.width, pg.rect.height
-            for k, rc in enumerate(caixas[:max_recortes], 1):
-                clip = fitz.Rect(rc.x0 - 0.16 * w_, rc.y0 - 0.12 * h_,
-                                 rc.x1 + 0.16 * w_, rc.y1 + 0.16 * h_) & pg.rect
-                z = min(3.0, 1800.0 / max(clip.width, 1))
-                saida = "%s_recorte%d.png" % (base, k)
-                pg.get_pixmap(matrix=fitz.Matrix(z, z), clip=clip).save(saida)
-                gravados.append(saida)
+            with open(temporario(base + ".txt"), "w", encoding="utf-8") as fh:
+                fh.write(pg.get_text())
+
+            if termo:
+                caixas = _caixas_do_termo(pg, padrao_do_termo(termo), fitz)
+                ocorrencias = len(caixas)
+                w_, h_ = pg.rect.width, pg.rect.height
+                for k, rc in enumerate(caixas[:max_recortes], 1):
+                    clip = fitz.Rect(rc.x0 - 0.16 * w_, rc.y0 - 0.12 * h_,
+                                     rc.x1 + 0.16 * w_, rc.y1 + 0.16 * h_) & pg.rect
+                    z = min(3.0, 1800.0 / max(clip.width, 1))
+                    saida = "%s_recorte%d.png" % (base, k)
+                    pg.get_pixmap(matrix=fitz.Matrix(z, z), clip=clip).save(temporario(saida))
+        gravados = []
+        for final, tmp in list(temporarios.items()):
+            os.replace(tmp, final)
+            del temporarios[final]
+            gravados.append(final)
+    except OSError as exc:
+        raise HemerotecaError("erro ao gravar em %s: %s" % (pasta, exc)) from None
+    finally:
+        for tmp in temporarios.values():
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    # Os recortes da extracao anterior que a nova nao repos (menos ocorrencias agora)
+    # saem so depois de tudo gravado: senao o "recortes=1" contradizia os ficheiros.
+    for velho in recortes_velhos:
+        if velho not in gravados:
+            try:
+                os.remove(velho)
+            except OSError as exc:
+                raise HemerotecaError("nao consegui apagar %s: %s" % (velho, exc)) from None
     recortes = min(ocorrencias, max_recortes)
     return {"gravados": gravados, "ocorrencias": ocorrencias, "recortes": recortes,
             "truncado": ocorrencias > recortes}
@@ -734,7 +893,22 @@ def _safe_stdout():
             pass
 
 
+def _termo_em_texto_simples(termo):
+    """
+    O termo vai em texto simples: o script ja o poe entre aspas e codifica o espaco
+    como %20. Termo com `%20` buscava o texto literal "%20"; termo entre aspas ia
+    com aspas duplicadas. Os dois davam lista vazia, que o guia chama de ambigua, e
+    o erro ficava escondido.
+    """
+    t = str(termo).strip()
+    if "%" in t or (len(t) >= 2 and t[0] == t[-1] and t[0] in "\"'"):
+        raise HemerotecaError("passe o termo em texto simples, sem %%20 nem aspas (o script "
+                              "ja envia a frase exata): %r" % termo)
+    return termo
+
+
 def cmd_edicoes(args):
+    _termo_em_texto_simples(args.termo)
     edicoes, nota = listar_edicoes(_sessao(), args.bib, args.termo, delay=args.delay)
     if args.json:
         print(json.dumps({"bib": validar_bib(args.bib), "termo": args.termo,
@@ -750,8 +924,11 @@ def cmd_edicoes(args):
 
 
 def cmd_pdf(args):
-    destino = args.saida or "per%s_%s_%s.pdf" % (bib_base(args.bib), args.ano,
-                                                validar_edicao(args.edicao))
+    nome = "per%s_%s_%s.pdf" % (bib_base(args.bib), args.ano, validar_edicao(args.edicao))
+    destino = args.saida or nome
+    # Pasta como saida (como no `extrair`): o PDF vai para dentro dela com o nome padrao.
+    if os.path.isdir(destino) or destino.endswith(("/", "\\")):
+        destino = os.path.join(destino, nome)
     r = baixar_edicao(_sessao(), args.bib, args.ano, args.edicao, destino,
                       delay=args.delay, force=args.force)
     print("Gravado: %s (%d bytes, sha256 %s)" % (r["caminho"], r["bytes"], r["sha256"]))
@@ -793,6 +970,28 @@ def cmd_dpi(args):
                                                             m["dpi"]))
 
 
+def _segundos(minimo, maximo):
+    """
+    Tipo do argparse para --delay. `float()` aceita "nan", "inf" e "1e999":
+    `time.sleep(nan)` rebentava com ValueError e `inf` prendia o processo.
+    """
+    def segundos(texto):
+        try:
+            valor = float(texto)
+        except (TypeError, ValueError):
+            raise argparse.ArgumentTypeError("%r nao e um numero de segundos" % texto) from None
+        if not math.isfinite(valor) or valor < minimo or valor > maximo:
+            raise argparse.ArgumentTypeError("%r fora de %g a %g segundos"
+                                             % (texto, minimo, maximo))
+        return valor
+    return segundos
+
+
+AJUDA_DELAY = ("Base da pausa sorteada entre pedidos ao mesmo servidor, em segundos (padrao "
+               "%.1f; de 0 a 60). Vale tambem de uma execucao para a seguinte; processos ao "
+               "mesmo tempo nao se coordenam." % DEFAULT_DELAY)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="hemeroteca_bn.py",
@@ -803,10 +1002,9 @@ def build_parser():
 
     p = sub.add_parser("edicoes", help="Lista as edicoes de um periodico em que o termo ocorre.")
     p.add_argument("bib", help="Identificador do periodico, com sufixo de decada (ex. 089842_05).")
-    p.add_argument("termo", help="Termo de busca (frase exacta; a BN ignora acentos).")
-    p.add_argument("--delay", type=float, default=DEFAULT_DELAY,
-                   help="Base da pausa sorteada entre pedidos, em segundos (padrao %.1f)."
-                        % DEFAULT_DELAY)
+    p.add_argument("termo", help="Termo de busca em texto simples, sem aspas nem %%20 (o script "
+                                 "envia a frase exata; a BN ignora acentos).")
+    p.add_argument("--delay", type=_segundos(0.0, 60.0), default=DEFAULT_DELAY, help=AJUDA_DELAY)
     p.add_argument("--json", action="store_true", help="Imprime JSON.")
     p.set_defaults(func=cmd_edicoes)
 
@@ -814,8 +1012,9 @@ def build_parser():
     p.add_argument("bib", help="Identificador do periodico (com ou sem sufixo).")
     p.add_argument("ano", help="Ano da edicao (AAAA).")
     p.add_argument("edicao", help="Numero da edicao como a lista o da (ex. 00193, a00165).")
-    p.add_argument("saida", nargs="?", default=None, help="Ficheiro de saida (.pdf).")
-    p.add_argument("--delay", type=float, default=DEFAULT_DELAY)
+    p.add_argument("saida", nargs="?", default=None,
+                   help="Ficheiro de saida (.pdf) ou pasta (o nome padrao vai dentro dela).")
+    p.add_argument("--delay", type=_segundos(0.0, 60.0), default=DEFAULT_DELAY, help=AJUDA_DELAY)
     p.add_argument("--force", action="store_true", help="Sobrescreve se ja existir.")
     p.set_defaults(func=cmd_pdf)
 

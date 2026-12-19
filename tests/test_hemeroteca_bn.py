@@ -29,6 +29,16 @@ except ImportError:  # pragma: no cover - so os testes de PDF dependem dele
 
 precisa_fitz = pytest.mark.skipif(fitz is None, reason="PyMuPDF nao instalado")
 
+
+@pytest.fixture(autouse=True)
+def ritmo_isolado(tmp_path_factory, monkeypatch):
+    """A hora do ultimo pedido por servidor vai para uma pasta so deste teste (fora do
+    tmp_path, que os testes inspecionam), nunca para a pasta temporaria real: um
+    teste nao pode atrasar outro nem o uso de verdade."""
+    pasta = tmp_path_factory.mktemp("ritmo")
+    monkeypatch.setattr(hb, "RITMO_DIR", str(pasta), raising=False)
+    return pasta
+
 # Esqueleto fiel da resposta real: cabecalho em dois <span>, uma <table> por
 # edicao, o texto "ano AAAA\edicao NNNNN" fora da tag <a>, contagem num <span>.
 # A terceira linha tem PREFIXO DE LETRA na edicao, como veio do servidor.
@@ -198,8 +208,9 @@ class _SessaoFalsa:
         self.hemeroteca_pedidos = 0
         self.hemeroteca_truststore = True
 
-    def get(self, url, timeout=None, stream=False, headers=None):
+    def get(self, url, timeout=None, stream=False, headers=None, allow_redirects=True):
         self.chamadas.append((url, timeout, stream, headers))
+        self.redirecionar = allow_redirects
         r = self.respostas.pop(0)
         if isinstance(r, Exception):
             raise r
@@ -212,6 +223,9 @@ def relogio(monkeypatch):
     pausas = []
     monkeypatch.setattr(hb.time, "sleep", lambda s: pausas.append(round(s, 3)))
     monkeypatch.setattr(hb.random, "uniform", lambda a, b: a)
+    # Relogio parado: dormir nao passa tempo, e a hora do ultimo pedido fica igual a
+    # "agora"; a pausa devida e entao a sorteada inteira.
+    monkeypatch.setattr(hb.time, "time", lambda: 1_700_000_000.0)
     return pausas
 
 
@@ -676,3 +690,201 @@ def test_cli_extrair_avisa_truncamento(tmp_path, capsys):
                   "--max-recortes", "1"])
     assert rc == 0
     assert "TRUNCADO" in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------- #
+# Issue #4 e revisao adversarial (18/12/2026)
+# --------------------------------------------------------------------------- #
+@precisa_fitz
+def test_4_1_paginas_json_e_json_valido_num_processo_novo(tmp_path):
+    # O aviso de obsolescencia do `import fitz` ia para o STDOUT antes do JSON. Os
+    # testes nao viam porque este modulo ja tinha importado o fitz; aqui o script
+    # corre num processo novo, como o usuario o corre.
+    import subprocess
+    pdf = pdf_de_teste(tmp_path, ["uma pagina com Souza"])
+    script = Path(__file__).resolve().parents[1] / "scripts" / "hemeroteca_bn.py"
+    r = subprocess.run([sys.executable, str(script), "paginas", pdf, "Souza", "--json"],
+                       capture_output=True, text=True, encoding="utf-8", timeout=120)
+    assert r.returncode == 0, r.stderr
+    saida = json.loads(r.stdout)
+    assert [p["pagina"] for p in saida["paginas"]] == [1]
+
+
+def test_4_1_importa_pelo_nome_pymupdf_quando_existe():
+    mod = hb._importar_fitz()
+    if mod is None:
+        pytest.skip("PyMuPDF nao instalado")
+    assert mod.__name__ in ("pymupdf", "fitz")
+    try:
+        import pymupdf  # noqa: F401
+    except ImportError:
+        return
+    assert mod.__name__ == "pymupdf"
+
+
+@pytest.mark.parametrize("termo, texto", [
+    ("Sant\u2019Anna", "Jose Sant'Anna chegou"),
+    ("Sant'Anna", "Jose Sant\u2019Anna chegou"),
+    ("D\u2019Avila", "casa d'avila"),
+    ("D'\u00c1vila", "casa d\u02bcavila"),
+])
+def test_4_2_apostrofos_casam_nas_duas_direcoes(termo, texto):
+    assert hb.padrao_do_termo(termo).search(hb.normalizar(texto))
+
+
+def test_4_3_pausa_vale_de_uma_execucao_para_a_seguinte(relogio, monkeypatch, capsys):
+    # Tres execucoes separadas (uma sessao nova em cada): antes, 3 pedidos e 0 pausas.
+    sessoes = []
+
+    def nova_sessao():
+        s = _SessaoFalsa([_resp_lista()])
+        sessoes.append(s)
+        return s
+    monkeypatch.setattr(hb, "_sessao", nova_sessao)
+    for _ in range(3):
+        assert hb.main(["edicoes", "103730_05", "Rui Barbosa", "--delay", "8"]) == 0
+    assert sum(len(s.chamadas) for s in sessoes) == 3
+    assert relogio == [8.0, 8.0], "a segunda e a terceira execucao esperam a sua vez"
+
+
+def test_4_3_pausa_desconta_o_tempo_que_ja_passou(relogio, monkeypatch, ritmo_isolado):
+    url = "https://memoria.bn.gov.br/x"
+    agora = 1_700_000_000.0
+    (ritmo_isolado / "hemeroteca-bn-ritmo-memoria.bn.gov.br.txt").write_text(
+        "%.3f" % (agora - 3.0), encoding="ascii")
+    hb._get(_SessaoFalsa([_Resp(200, b"a")]), url, delay=4.0)
+    assert relogio == [1.0], "faltava 1 s para completar os 4 s desde o ultimo pedido"
+
+
+@pytest.mark.parametrize("valor", ["nan", "inf", "-3", "abc", ""])
+def test_4_4_retry_after_absurdo_vale_o_padrao(valor):
+    assert hb._sleep_from_retry_after(_Resp(429, headers={"Retry-After": valor}), 2.5) == 2.5
+
+
+@pytest.mark.parametrize("valor", ["86400", "Wed, 01 Jan 2099 00:00:00 GMT"])
+def test_4_4_retry_after_longo_para_em_vez_de_dormir(valor, relogio):
+    r429 = _Resp(429, b"", headers={"Retry-After": valor})
+    s = _SessaoFalsa([r429, _Resp(200, b"ok")])
+    with pytest.raises(hb.HemerotecaError) as e:
+        hb._get(s, "https://x/", delay=1.0)
+    assert "pare e retome" in str(e.value)
+    assert len(s.chamadas) == 1 and r429.fechada and relogio == []
+
+
+def test_4_4_cada_espera_aparece_no_stderr(relogio, capsys):
+    s = _SessaoFalsa([_Resp(429, b"", headers={"Retry-After": "7"}), _Resp(200, b"ok")])
+    hb._get(s, "https://x/", delay=1.0)
+    assert "HTTP 429" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("valor", ["nan", "inf", "-1", "61"])
+def test_4_4_delay_invalido_e_erro_de_argparse(valor):
+    with pytest.raises(SystemExit) as e:
+        hb.main(["edicoes", "103730_05", "Rui Barbosa", "--delay", valor])
+    assert e.value.code == 2
+
+
+@precisa_fitz
+def test_4_5_pasta_como_saida_do_pdf_recebe_o_nome_padrao(monkeypatch, tmp_path):
+    monkeypatch.setattr(hb, "_get", lambda *a, **k: _Resp(200, pdf_bytes(), "application/pdf"))
+    monkeypatch.setattr(hb, "_sessao", lambda: None)
+    pasta = tmp_path / "pdfs"
+    pasta.mkdir()
+    assert hb.main(["pdf", "103730", "1921", "00193", str(pasta) + "/", "--delay", "0"]) == 0
+    assert (pasta / "per103730_1921_00193.pdf").exists()
+
+
+def test_4_5_baixar_para_uma_pasta_e_erro_antes_de_pedir(monkeypatch, tmp_path):
+    def nao_pedir(*a, **k):
+        pytest.fail("nao deve contactar a rede")
+    monkeypatch.setattr(hb, "_get", nao_pedir)
+    with pytest.raises(hb.HemerotecaError) as e:
+        hb.baixar_edicao(None, "103730_05", "1921", "00193", str(tmp_path), delay=0, force=True)
+    assert "pasta" in str(e.value)
+
+
+@pytest.mark.parametrize("termo", ["Maria%20Souza", '"Maria Souza"', "'Maria Souza'"])
+def test_4_6_termo_codificado_ou_entre_aspas_e_recusado_sem_pedido(termo, monkeypatch, capsys):
+    def nao_pedir(*a, **k):
+        pytest.fail("nao deve contactar a rede")
+    monkeypatch.setattr(hb, "_get", nao_pedir)
+    monkeypatch.setattr(hb, "_sessao", lambda: None)
+    assert hb.main(["edicoes", "103730_05", termo, "--delay", "0"]) == 1
+    assert "texto simples" in capsys.readouterr().err
+
+
+def test_a3_redirecionamento_nao_e_seguido(relogio):
+    s = _SessaoFalsa([_Resp(302, b"", headers={"Location": "https://outro/"})])
+    with pytest.raises(hb.HemerotecaError) as e:
+        hb._get(s, "https://x/", delay=0)
+    assert "redirecionamento" in str(e.value)
+    assert len(s.chamadas) == 1 and s.redirecionar is False
+
+
+@precisa_fitz
+def test_a21_pdf_parcial_206_nao_e_gravado(monkeypatch, tmp_path):
+    resp = _Resp(206, pdf_bytes(), "application/pdf")
+    with pytest.raises(hb.HemerotecaError) as e:
+        _baixar(monkeypatch, tmp_path, resp)
+    assert "HTTP 206" in str(e.value)
+    assert list(tmp_path.iterdir()) == [] and resp.fechada
+
+
+@precisa_fitz
+def test_a22_pdf_pedido_sem_referer(monkeypatch, tmp_path):
+    vistos = []
+
+    def get(session, url, delay=0, stream=False, referer=None):
+        vistos.append(referer)
+        return _Resp(200, pdf_bytes(), "application/pdf")
+    monkeypatch.setattr(hb, "_get", get)
+    hb.baixar_edicao(None, "103730_05", "1921", "00193", str(tmp_path / "e.pdf"), delay=0)
+    assert vistos == [None], "medido em 18/12/2026: o servidor de PDF nao exige Referer"
+
+
+@precisa_fitz
+def test_publicacao_nao_substitui_o_que_aparece_durante_o_download(monkeypatch, tmp_path):
+    # O outro processo grava o destino no ULTIMO instante, ja dentro da operacao que
+    # publica (replace, rename ou link). O caminho antigo conferia e depois fazia
+    # os.replace: um ficheiro criado entre as duas coisas era destruido.
+    destino = tmp_path / "ed.pdf"
+    import os as _os
+
+    def com_corrida(real):
+        def op(origem, alvo, *a, **k):
+            if _os.fspath(alvo) == str(destino) and not destino.exists():
+                destino.write_bytes(b"de outro processo")
+            return real(origem, alvo, *a, **k)
+        return op
+    for nome in ("replace", "rename", "link"):
+        monkeypatch.setattr(hb.os, nome, com_corrida(getattr(_os, nome)))
+    with pytest.raises(hb.HemerotecaError) as e:
+        _baixar(monkeypatch, tmp_path, _Resp(200, pdf_bytes(), "application/pdf"))
+    assert "passou a existir" in str(e.value)
+    assert destino.read_bytes() == b"de outro processo" and _sem_restos(tmp_path)
+
+
+@precisa_fitz
+def test_a18_force_com_pagina_invalida_preserva_os_recortes(tmp_path):
+    pdf = pdf_de_teste(tmp_path, [["Souza um", "Souza dois"]])
+    saida = tmp_path / "s"
+    hb.extrair_pagina(pdf, 1, str(saida), termo="Souza")
+    antes = sorted(p.name for p in saida.iterdir())
+    # O mesmo PDF (mesmo nome, logo os mesmos recortes) agora corrompido: o caminho
+    # antigo apagava os recortes ANTES de abrir o PDF e so depois falhava.
+    Path(pdf).write_bytes(b"nao e pdf")
+    with pytest.raises(hb.HemerotecaError):
+        hb.extrair_pagina(pdf, 1, str(saida), termo="Souza", force=True)
+    assert sorted(p.name for p in saida.iterdir()) == antes, "nada apagado, nada a mais"
+
+
+@precisa_fitz
+def test_a18_ficheiro_alheio_com_nome_parecido_nao_e_apagado(tmp_path):
+    pdf = pdf_de_teste(tmp_path, [["Souza um", "Souza dois"]])
+    saida = tmp_path / "s"
+    hb.extrair_pagina(pdf, 1, str(saida), termo="Souza")
+    alheio = saida / "teste_p01_recorte_minhas_notas.png"
+    alheio.write_bytes(b"do usuario")
+    hb.extrair_pagina(pdf, 1, str(saida), termo="dois", force=True)
+    assert alheio.read_bytes() == b"do usuario"
+    assert sorted(p.name for p in saida.glob("*_recorte?.png")) == ["teste_p01_recorte1.png"]
