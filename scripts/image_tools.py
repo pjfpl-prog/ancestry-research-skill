@@ -15,11 +15,17 @@ Funcoes / sub-comandos:
 Caixa relativa (box_rel): (esquerda, topo, direita, baixo) em fracao 0..1 do
 tamanho da imagem. Ex.: "0,0,0.5,1" = metade esquerda.
 
+Nunca sobrescreve: destino existente e recusado sem --force, e a saida igual a
+propria entrada e recusada sempre (o original nao e trocado pelo derivado). Sem
+-o, o nome sai da entrada: `enhance 117.jpg` grava `117_realce.png` na pasta de
+onde se roda; `download --file-id 117` grava `117.jpg` (`thumb_117.jpg` com
+--thumb); `download --url` exige -o.
+
 NB: o codigo-fonte e ASCII de proposito (sem acentos); os dados/ficheiros tratados
 nao tem qualquer ligacao a uma pessoa ou familia especifica.
 
 Exemplos:
-    python image_tools.py download --file-id 12345 -o folio.jpg
+    python image_tools.py download --file-id 12345
     python image_tools.py download --url https://exemplo/arquivo.jpg -o folio.jpg
     python image_tools.py enhance entrada.jpg --threshold 135 --zoom 6 -o saida.png
     python image_tools.py crop entrada.jpg --box 0.1,0.2,0.6,0.45 --zoom 4 -o trecho.png
@@ -109,24 +115,131 @@ def load_image(img: "Image.Image | str") -> "Image.Image":
     return im
 
 
-def save_image(im: "Image.Image", out: str) -> str:
+def _mesmo_ficheiro(a: str, b: str) -> bool:
+    if os.path.exists(a) and os.path.exists(b):
+        try:
+            return os.path.samefile(a, b)
+        except OSError:
+            pass
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
+def _checar_saida(out: str, force: bool = False, entrada: Optional[str] = None) -> None:
+    """Recusa gravar por cima da propria entrada (sempre, mesmo com --force) e por
+    cima de um ficheiro existente sem --force. FileExistsError e OSError: o main()
+    mostra "ERRO:" e sai com 2."""
+    if entrada is not None and _mesmo_ficheiro(out, entrada):
+        raise ValueError("a saida '%s' e a propria entrada; escolha outro nome (o original "
+                         "nunca e trocado pelo derivado)" % out)
+    if os.path.lexists(out) and not force:
+        raise FileExistsError("'%s' ja existe. Use --force para sobrescrever." % out)
+
+
+def _modo_compativel(im: "Image.Image", ext: str) -> "Image.Image":
+    """Converte para um modo que o formato de destino aceita: PNG nao grava CMYK, e
+    JPEG nao grava 16 bits nem alfa. Antes, `crop`, `folio` e `split` de um JPEG CMYK
+    ou de um TIFF de 16 bits morriam com "cannot write mode"."""
+    if ext in (".jpg", ".jpeg"):
+        if im.mode in ("I;16", "I;16B", "I;16L", "I", "F"):
+            return im.convert("I").point(lambda p: p * (1 / 256)).convert("L")
+        if im.mode not in ("L", "RGB", "CMYK"):
+            return im.convert("RGB")
+    elif ext == ".png" and im.mode in ("CMYK", "YCbCr", "LAB", "HSV"):
+        return im.convert("RGB")
+    return im
+
+
+def _permissao_do_umask(caminho: str) -> None:
+    """O mkstemp cria com 0600; o ficheiro final segue o umask (0644 no padrao), como
+    um ficheiro gravado com open(). Antes a mesma imagem ficava com permissoes
+    diferentes conforme a ferramenta que a baixou."""
+    umask = os.umask(0)
+    os.umask(umask)
+    try:
+        os.chmod(caminho, 0o666 & ~umask)
+    except OSError:
+        pass
+
+
+# No Windows o os.rename recusa destino existente e e atomico; nos outros sistemas
+# ele substitui, por isso la a publicacao usa os.link (ver _publicar).
+_PUBLICAR_COM_RENAME = os.name == "nt"
+
+
+def _publicar(temporario: str, destino: str, sobrescrever: bool) -> None:
+    """Move o temporario para o destino. Sem `sobrescrever`, levanta FileExistsError
+    se o destino existir, inclusive se apareceu entretanto (mesmo desenho do
+    digitarq.py e do hemeroteca_bn.py)."""
+    if sobrescrever:
+        os.replace(temporario, destino)
+        return
+    if _PUBLICAR_COM_RENAME:
+        os.rename(temporario, destino)
+        return
+    try:
+        os.link(temporario, destino)
+    except FileExistsError:
+        raise
+    except (OSError, NotImplementedError, AttributeError):
+        fd = os.open(destino, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0))
+        os.close(fd)
+        try:
+            os.replace(temporario, destino)
+        except OSError:
+            try:
+                if os.path.getsize(destino) == 0:
+                    os.remove(destino)  # a reserva vazia e nossa
+            except OSError:
+                pass
+            raise
+        return
+    try:
+        os.remove(temporario)
+    except OSError:
+        pass
+
+
+def _gravar_atomico(destino: str, escrever, sufixo: str, force: bool) -> None:
+    """Escreve num temporario da mesma pasta (com a extensao certa, para o Pillow
+    inferir o formato), acerta a permissao e publica sem substituir."""
+    pasta = os.path.dirname(destino) or "."
+    fd, parcial = tempfile.mkstemp(prefix=".it_", suffix=sufixo, dir=pasta)
+    os.close(fd)
+    try:
+        escrever(parcial)
+        _permissao_do_umask(parcial)
+        try:
+            _publicar(parcial, destino, force)
+        except FileExistsError:
+            raise FileExistsError("'%s' passou a existir durante a gravacao; nada foi "
+                                  "sobrescrito." % destino) from None
+        parcial = None
+    finally:
+        if parcial is not None:
+            try:
+                os.remove(parcial)
+            except OSError:
+                pass
+
+
+def save_image(im: "Image.Image", out: str, force: bool = False,
+               entrada: Optional[str] = None) -> str:
     """Grava a imagem inferindo o formato pela extensao; cria a pasta se preciso.
 
-    PNG/TIFF nao aceitam modo de cor com alfa em alguns casos; aqui convertemos
-    para RGB quando o destino for JPEG e a imagem tiver alfa/paleta.
+    Nunca grava por cima de `entrada`, e so grava por cima de ficheiro existente com
+    `force`. Converte o modo de cor para um que o formato aceite (_modo_compativel).
     """
     out = os.path.abspath(out)
+    _checar_saida(out, force=force, entrada=entrada)
     parent = os.path.dirname(out)
     if parent:
         os.makedirs(parent, exist_ok=True)
     ext = os.path.splitext(out)[1].lower()
-    save_im = im
-    if ext in (".jpg", ".jpeg") and im.mode in ("RGBA", "LA", "P"):
-        save_im = im.convert("RGB")
+    save_im = _modo_compativel(im, ext)
     params = {}
     if ext in (".jpg", ".jpeg"):
         params["quality"] = 95
-    save_im.save(out, **params)
+    _gravar_atomico(out, lambda caminho: save_im.save(caminho, **params), ext, force)
     return out
 
 
@@ -177,11 +290,13 @@ def _url_para_mensagem(url: str) -> str:
 
 
 def download(source: str, out: str, *, is_file_id: bool = False,
-             thumb: bool = False, timeout: float = 60.0) -> str:
+             thumb: bool = False, timeout: float = 60.0, force: bool = False) -> str:
     """Baixa uma imagem.
 
     source: um fileId numerico do DigitArq (quando is_file_id=True) ou um URL.
     thumb : se True e for fileId, usa o endpoint de miniatura em vez do de alta-res.
+    force : grava por cima de um ficheiro existente; sem ele, o destino existente e
+            recusado ANTES do pedido.
     Devolve o caminho gravado.
     """
     if is_file_id:
@@ -195,6 +310,7 @@ def download(source: str, out: str, *, is_file_id: bool = False,
             raise ValueError("url tem de comecar por http:// ou https://")
 
     out = os.path.abspath(out)
+    _checar_saida(out, force=force)  # antes do pedido, como o digitarq.py
     parent = os.path.dirname(out)
     if parent:
         os.makedirs(parent, exist_ok=True)
@@ -221,7 +337,8 @@ def download(source: str, out: str, *, is_file_id: bool = False,
     # VALIDAR ANTES DE TOCAR NO DESTINO. A versao anterior gravava em `out` e so
     # depois abria com o PIL para conferir: quando vinha HTML de erro, o
     # ficheiro que ja estivesse naquele caminho era destruido de qualquer forma.
-    # Aqui a validacao e em memoria e a escrita e atomica (temporario + replace).
+    # Aqui a validacao e em memoria, a escrita vai para um temporario e a
+    # publicacao nao substitui (salvo --force).
     try:
         with Image.open(io.BytesIO(data)) as probe:
             probe.verify()
@@ -231,17 +348,10 @@ def download(source: str, out: str, *, is_file_id: bool = False,
             "nada foi gravado em %r" % out
         ) from exc
 
-    fd, parcial = tempfile.mkstemp(prefix=".dl_", dir=parent or ".")
-    try:
-        with os.fdopen(fd, "wb") as fh:
+    def escrever(caminho: str) -> None:
+        with open(caminho, "wb") as fh:
             fh.write(data)
-        os.replace(parcial, out)
-    except OSError:
-        try:
-            os.remove(parcial)
-        except OSError:
-            pass
-        raise
+    _gravar_atomico(out, escrever, os.path.splitext(out)[1], force)
     return out
 
 
@@ -270,23 +380,26 @@ def enhance(img: "Image.Image | str", threshold: Optional[int] = None,
             invert: bool = False) -> "Image.Image":
     """Realca tinta esmaecida.
 
-    Passos: grayscale -> autocontrast (opcional) -> threshold (opcional, 0..255).
-    threshold=None mantem tons de cinza; com valor, binariza (preto/branco) o que
-    ajuda OCR em tinta fraca. invert pode ajudar quando o fundo e mais escuro.
-    O zoom e aplicado no fim para ampliar o trecho.
+    Passos: grayscale -> autocontrast (opcional) -> zoom -> threshold (opcional,
+    0..255) -> invert (opcional). threshold=None mantem tons de cinza; com valor,
+    binariza (so preto e branco), o que ajuda OCR em tinta fraca. O zoom vem ANTES
+    do threshold: ampliar depois, com LANCZOS, trazia de volta tons de cinza e halos,
+    e o resultado deixava de ser binario. invert pode ajudar com fundo escuro.
     """
-    im = load_image(img).convert("L")
-    if autocontrast:
-        # cutoff=1 ignora 1% dos extremos (manchas/furos) ao esticar o histograma.
-        im = ImageOps.autocontrast(im, cutoff=1)
     if threshold is not None:
         thr = int(threshold)
         if not (0 <= thr <= 255):
             raise ValueError("threshold tem de estar entre 0 e 255")
+    im = load_image(img).convert("L")
+    if autocontrast:
+        # cutoff=1 ignora 1% dos extremos (manchas/furos) ao esticar o histograma.
+        im = ImageOps.autocontrast(im, cutoff=1)
+    im = _apply_zoom(im, zoom)
+    if threshold is not None:
         im = im.point(lambda px, t=thr: 255 if px > t else 0, mode="L")
     if invert:
         im = ImageOps.invert(im.convert("L"))
-    return _apply_zoom(im, zoom)
+    return im
 
 
 def split_page(img: "Image.Image | str", side: str,
@@ -309,9 +422,17 @@ def split_page(img: "Image.Image | str", side: str,
 # CLI                                                                          #
 # --------------------------------------------------------------------------- #
 
-def _add_common_out(p: argparse.ArgumentParser, default: str) -> None:
-    p.add_argument("-o", "--out", default=default,
-                   help="caminho de saida (default: %(default)s)")
+def _add_common_out(p: argparse.ArgumentParser, padrao: str) -> None:
+    p.add_argument("-o", "--out", default=None, help="caminho de saida (padrao: %s)" % padrao)
+    p.add_argument("--force", action="store_true",
+                   help="grava por cima de um ficheiro existente (nunca por cima da entrada)")
+
+
+def _saida_padrao(entrada: str, sufixo: str) -> str:
+    """<nome da entrada>_<sufixo>.png na pasta de onde se roda: cada pagina tem o seu
+    nome, e dois subagentes em paginas diferentes nao gravam o mesmo ficheiro."""
+    base = os.path.splitext(os.path.basename(entrada))[0]
+    return "%s_%s.png" % (base, sufixo)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -331,7 +452,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="com --file-id, baixa a miniatura em vez da alta-res")
     pd.add_argument("--timeout", type=float, default=60.0,
                     help="timeout em segundos (default: 60)")
-    _add_common_out(pd, "imagem.jpg")
+    _add_common_out(pd, "<fileId>.jpg, ou thumb_<fileId>.jpg com --thumb; com --url, obrigatorio")
 
     # crop
     pc = sub.add_parser("crop", help="recorta uma regiao (caixa relativa) + zoom")
@@ -339,7 +460,7 @@ def build_parser() -> argparse.ArgumentParser:
     pc.add_argument("--box", required=True,
                     help="caixa relativa 'esq,topo,dir,baixo' (0..1)")
     pc.add_argument("--zoom", type=float, default=1.0, help="fator de zoom (>1)")
-    _add_common_out(pc, "recorte.png")
+    _add_common_out(pc, "<entrada>_recorte.png")
 
     # folio
     pf = sub.add_parser("folio", help="recorta o canto sup-direito (numero do folio)")
@@ -347,7 +468,7 @@ def build_parser() -> argparse.ArgumentParser:
     pf.add_argument("--frac", type=float, default=0.18,
                     help="fracao do canto (default: 0.18)")
     pf.add_argument("--zoom", type=float, default=6.0, help="fator de zoom (>1)")
-    _add_common_out(pf, "folio.png")
+    _add_common_out(pf, "<entrada>_folio.png")
 
     # enhance
     pe = sub.add_parser("enhance", help="grayscale + autocontrast (+threshold)")
@@ -359,7 +480,7 @@ def build_parser() -> argparse.ArgumentParser:
     pe.add_argument("--invert", action="store_true",
                     help="inverte (util com fundo escuro)")
     pe.add_argument("--zoom", type=float, default=1.0, help="fator de zoom (>1)")
-    _add_common_out(pe, "realcada.png")
+    _add_common_out(pe, "<entrada>_realce.png")
 
     # split
     ps = sub.add_parser("split", help="divide abertura de 2 paginas (left/right)")
@@ -367,7 +488,7 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--side", required=True, choices=["left", "right"],
                     help="metade a manter")
     ps.add_argument("--zoom", type=float, default=1.0, help="fator de zoom (>1)")
-    _add_common_out(ps, "pagina.png")
+    _add_common_out(ps, "<entrada>_pagina-<side>.png")
 
     return parser
 
@@ -378,23 +499,30 @@ def main(argv: Optional[list] = None) -> int:
     try:
         if args.cmd == "download":
             if args.file_id is not None:
-                out = download(args.file_id, args.out, is_file_id=True,
-                               thumb=args.thumb, timeout=args.timeout)
+                fid = str(args.file_id).strip()
+                out = args.out or ("thumb_%s.jpg" % fid if args.thumb else "%s.jpg" % fid)
+                out = download(args.file_id, out, is_file_id=True, thumb=args.thumb,
+                               timeout=args.timeout, force=args.force)
             else:
+                if not args.out:
+                    raise ValueError("com --url, indique o ficheiro de saida com -o (o fim "
+                                     "de uma URL qualquer nao e um nome confiavel)")
                 out = download(args.url, args.out, is_file_id=False,
-                               timeout=args.timeout)
+                               timeout=args.timeout, force=args.force)
             print(out)
             return 0
 
         if args.cmd == "crop":
             box = parse_box(args.box)
             im = crop_region(args.input, box, zoom=args.zoom)
-            print(save_image(im, args.out))
+            print(save_image(im, args.out or _saida_padrao(args.input, "recorte"),
+                             force=args.force, entrada=args.input))
             return 0
 
         if args.cmd == "folio":
             im = folio_corner(args.input, zoom=args.zoom, frac=args.frac)
-            print(save_image(im, args.out))
+            print(save_image(im, args.out or _saida_padrao(args.input, "folio"),
+                             force=args.force, entrada=args.input))
             return 0
 
         if args.cmd == "enhance":
@@ -405,12 +533,14 @@ def main(argv: Optional[list] = None) -> int:
                 autocontrast=not args.no_autocontrast,
                 invert=args.invert,
             )
-            print(save_image(im, args.out))
+            print(save_image(im, args.out or _saida_padrao(args.input, "realce"),
+                             force=args.force, entrada=args.input))
             return 0
 
         if args.cmd == "split":
             im = split_page(args.input, args.side, zoom=args.zoom)
-            print(save_image(im, args.out))
+            print(save_image(im, args.out or _saida_padrao(args.input, "pagina-" + args.side),
+                             force=args.force, entrada=args.input))
             return 0
     except (ValueError, RuntimeError, OSError) as exc:
         _eprint("ERRO: " + str(exc))

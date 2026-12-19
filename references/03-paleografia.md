@@ -75,11 +75,19 @@ Forma prática de descobrir:
 
 ### 1.3 Script da skill
 
-`scripts/image_tools.py` encapsula este fluxo (baixar → recortar → ampliar → autocontrast
-→ threshold → salvar variantes). Use-o em vez de reescrever PIL a cada página; chame
-recorte/contraste/threshold como opções. Quando o livro não é indexado e a varredura é
-multi-agente (lotes de ~10-13 imagens), cada subagente roda o mesmo `image_tools.py` e
-devolve o recorte realçado + a transcrição.
+`scripts/image_tools.py` faz estes passos em **subcomandos separados**, não num fluxo único:
+`crop` (recorta uma caixa relativa e amplia), `folio` (o canto do número do fólio), `enhance`
+(cinza, autocontraste, ampliação e, com `--threshold`, binarização em preto e branco) e `split`
+(metade de uma abertura de duas páginas). Para baixar, use o `digitarq.py download`. Use o
+script em vez de reescrever PIL a cada página.
+
+Ele nunca grava por cima do original nem de um derivado existente sem `--force`. Sem `-o`, o nome
+sai da entrada (`enhance 117.jpg` grava `117_realce.png`), na pasta de onde se roda; guarde os
+derivados numa pasta própria (`-o derivados/117_realce.png`), separada dos originais.
+
+Na varredura multiagente, os leitores não rodam scripts: leem só os ficheiros do seu lote
+([guia 06](06-varredura-multiagente.md), §4B). Quem realça a página marcada `precisa_realce` é o
+coordenador, com uma saída por fileId.
 
 ---
 
@@ -316,4 +324,4 @@ Os três problemas mais comuns e o que fazer:
 | Expandir `f.o de … m.er …` | "filho de … esposa …" = a filiação |
 | Decodificar o ano | "mil sete centos e …" = 17xx; converter ao lado |
 | Tratar devocional variável | é nome fluido, não prova — desempatar por filiação+lugar+datas+cônjuge |
-| Rodar o fluxo todo | `scripts/image_tools.py` (baixar→recortar→ampliar→contraste→threshold) |
+| Recortar, ampliar, realçar | `scripts/image_tools.py` `crop` / `folio` / `enhance` / `split`, um derivado por página (§1.3) |
