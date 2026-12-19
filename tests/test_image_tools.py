@@ -269,7 +269,10 @@ def test_1_nome_padrao_dos_derivados_vem_da_entrada(cmd, nome, tmp_path, monkeyp
     assert it.main([cmd[0], "118.jpg"] + cmd[1:]) == 0, "outra pagina, outro nome"
     assert (tmp_path / nome).exists() and (tmp_path / nome.replace("117", "118")).exists()
     assert it.main([cmd[0], "117.jpg"] + cmd[1:]) == 2, "a mesma pagina, sem --force"
+    antes = (tmp_path / nome).read_bytes()
+    Image.new("RGB", (100, 100), "red").save(tmp_path / "117.jpg")  # outra imagem
     assert it.main([cmd[0], "117.jpg"] + cmd[1:] + ["--force"]) == 0
+    assert (tmp_path / nome).read_bytes() != antes, "com --force o derivado e regravado"
 
 
 def test_1_publicacao_nao_substitui_o_que_aparece_durante_a_gravacao(tmp_path, monkeypatch):
@@ -291,15 +294,18 @@ def test_1_publicacao_nao_substitui_o_que_aparece_durante_a_gravacao(tmp_path, m
 
 
 @pytest.mark.skipif(sys.platform.startswith("win"), reason="permissao POSIX")
-def test_2_download_grava_com_a_permissao_do_umask(monkeypatch, tmp_path):
+@pytest.mark.parametrize("umask, modo", [(0o022, 0o644), (0o077, 0o600), (0o002, 0o664)])
+def test_2_download_grava_com_a_permissao_do_umask(umask, modo, monkeypatch, tmp_path):
     import os as _os
     monkeypatch.setattr(it.urllib.request, "urlopen", lambda *a, **k: RespostaFalsa(_jpeg()))
-    anterior = _os.umask(0o022)
+    anterior = _os.umask(umask)
     try:
         it.download("117", str(tmp_path / "117.jpg"), is_file_id=True)
+        it.save_image(Image.new("RGB", (5, 5)), str(tmp_path / "d.png"))
     finally:
         _os.umask(anterior)
-    assert (tmp_path / "117.jpg").stat().st_mode & 0o777 == 0o644
+    assert (tmp_path / "117.jpg").stat().st_mode & 0o777 == modo
+    assert (tmp_path / "d.png").stat().st_mode & 0o777 == modo
 
 
 def test_3_threshold_com_zoom_fica_binario():
@@ -312,17 +318,72 @@ def test_3_threshold_com_zoom_fica_binario():
     assert set(v for _, v in r.getcolors()) == {0, 255}, "so preto e branco"
 
 
-@pytest.mark.parametrize("modo, ext_entrada, ext_saida", [("CMYK", ".jpg", ".png"),
-                                                          ("I;16", ".tif", ".jpg"),
-                                                          ("RGBA", ".png", ".jpg")])
-def test_4_modos_que_o_formato_nao_aceita_sao_convertidos(modo, ext_entrada, ext_saida,
-                                                          tmp_path):
-    entrada = tmp_path / ("in" + ext_entrada)
-    if modo == "I;16":
-        Image.new("I;16", (40, 40), 30000).save(entrada)
-    else:
-        Image.new(modo, (40, 40)).save(entrada)
-    saida = tmp_path / ("out" + ext_saida)
+def test_4_cmyk_para_png(tmp_path):
+    entrada = tmp_path / "in.jpg"
+    Image.new("CMYK", (40, 40), (0, 255, 255, 0)).save(entrada)  # vermelho em CMYK
+    saida = tmp_path / "out.png"
+    assert it.main(["crop", str(entrada), "--box", "0,0,1,1", "-o", str(saida)]) == 0
+    with Image.open(saida) as im:
+        r, g, b = im.convert("RGB").getpixel((20, 20))
+    assert r > 200 and g < 60 and b < 60, (r, g, b)
+
+
+def test_4_dezesseis_bits_para_jpeg_guarda_o_tom(tmp_path):
+    entrada = tmp_path / "in.tif"
+    Image.new("I;16", (40, 40), 30000).save(entrada)
+    saida = tmp_path / "out.jpg"
     assert it.main(["folio", str(entrada), "-o", str(saida)]) == 0
     with Image.open(saida) as im:
-        im.load()
+        valor = im.convert("L").getpixel((5, 5))
+    assert abs(valor - 30000 / 256) <= 3, valor
+
+
+def test_4_ponto_flutuante_de_0_a_1_nao_vira_preto(tmp_path):
+    # Dividir por 256 deixava um TIFF float (0..1) inteiramente preto.
+    im = Image.new("F", (64, 8))
+    for x in range(64):
+        for y in range(8):
+            im.putpixel((x, y), x / 63.0)
+    saida = tmp_path / "out.jpg"
+    it.save_image(im, str(saida))
+    with Image.open(saida) as r:
+        baixo, alto = r.convert("L").getextrema()
+    assert baixo <= 10 and alto >= 245, (baixo, alto)
+
+
+def test_4_rgba_para_jpeg_continua(tmp_path):
+    # Ja funcionava antes; fica como regressao.
+    entrada = tmp_path / "in.png"
+    Image.new("RGBA", (40, 40), (0, 0, 255, 255)).save(entrada)
+    saida = tmp_path / "out.jpg"
+    assert it.main(["folio", str(entrada), "-o", str(saida)]) == 0
+    with Image.open(saida) as im:
+        assert im.mode == "RGB"
+
+
+def test_1_fora_do_windows_a_reserva_exclusiva_apanha_quem_chega_antes(tmp_path,
+                                                                     monkeypatch):
+    destino = tmp_path / "d.png"
+    import os as _os
+    real_open = _os.open
+
+    def sem_link(origem, alvo):
+        raise PermissionError("sem hard link")
+
+    def open_com_corrida(caminho, flags, *a, **k):
+        if _os.fspath(caminho) == str(destino) and not destino.exists():
+            destino.write_bytes(b"de outro processo")
+        return real_open(caminho, flags, *a, **k)
+    monkeypatch.setattr(it, "_PUBLICAR_COM_RENAME", False)
+    monkeypatch.setattr(it.os, "link", sem_link)
+    monkeypatch.setattr(it.os, "open", open_com_corrida)
+    with pytest.raises(FileExistsError):
+        it.save_image(Image.new("RGB", (5, 5)), str(destino))
+    assert destino.read_bytes() == b"de outro processo"
+    assert [p.name for p in tmp_path.iterdir()] == ["d.png"], "temporario nao fica"
+
+
+def test_1_extensao_desconhecida_e_erro_sem_ficheiro(tmp_path):
+    with pytest.raises(ValueError):
+        it.save_image(Image.new("RGB", (5, 5)), str(tmp_path / "x.naoexiste"))
+    assert list(tmp_path.iterdir()) == []

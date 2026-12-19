@@ -37,8 +37,8 @@ from __future__ import annotations
 import argparse
 import io
 import os
+import secrets
 import sys
-import tempfile
 from typing import Optional, Tuple
 
 try:
@@ -140,25 +140,21 @@ def _modo_compativel(im: "Image.Image", ext: str) -> "Image.Image":
     JPEG nao grava 16 bits nem alfa. Antes, `crop`, `folio` e `split` de um JPEG CMYK
     ou de um TIFF de 16 bits morriam com "cannot write mode"."""
     if ext in (".jpg", ".jpeg"):
-        if im.mode in ("I;16", "I;16B", "I;16L", "I", "F"):
+        if im.mode.startswith("I;16"):
+            # 16 bits (0..65535) para 8 bits: a faixa e conhecida.
             return im.convert("I").point(lambda p: p * (1 / 256)).convert("L")
+        if im.mode in ("I", "F"):
+            # 32 bits inteiros ou ponto flutuante: a faixa nao e fixa (um TIFF float
+            # vem muitas vezes entre 0 e 1). Estica a faixa REAL da imagem para 0..255;
+            # dividir por 256 deixava quase tudo preto.
+            baixo, alto = im.getextrema()
+            escala = 255.0 / (alto - baixo) if alto > baixo else 0.0
+            return im.convert("F").point(lambda p: (p - baixo) * escala).convert("L")
         if im.mode not in ("L", "RGB", "CMYK"):
             return im.convert("RGB")
     elif ext == ".png" and im.mode in ("CMYK", "YCbCr", "LAB", "HSV"):
         return im.convert("RGB")
     return im
-
-
-def _permissao_do_umask(caminho: str) -> None:
-    """O mkstemp cria com 0600; o ficheiro final segue o umask (0644 no padrao), como
-    um ficheiro gravado com open(). Antes a mesma imagem ficava com permissoes
-    diferentes conforme a ferramenta que a baixou."""
-    umask = os.umask(0)
-    os.umask(umask)
-    try:
-        os.chmod(caminho, 0o666 & ~umask)
-    except OSError:
-        pass
 
 
 # No Windows o os.rename recusa destino existente e e atomico; nos outros sistemas
@@ -199,15 +195,30 @@ def _publicar(temporario: str, destino: str, sobrescrever: bool) -> None:
         pass
 
 
-def _gravar_atomico(destino: str, escrever, sufixo: str, force: bool) -> None:
-    """Escreve num temporario da mesma pasta (com a extensao certa, para o Pillow
-    inferir o formato), acerta a permissao e publica sem substituir."""
+def _abrir_temporario(pasta: str):
+    """Temporario exclusivo na pasta do destino, criado com modo 0666 e o umask
+    natural do processo, como um ficheiro gravado com open(). O mkstemp criava com
+    0600, e a mesma imagem ficava com permissoes diferentes conforme a ferramenta.
+    Devolve (descritor, caminho); grava-se pelo descritor, sem reabrir pelo nome."""
+    for _ in range(100):
+        caminho = os.path.join(pasta, ".it_%s.tmp" % secrets.token_hex(8))
+        try:
+            fd = os.open(caminho, os.O_CREAT | os.O_EXCL | os.O_WRONLY
+                         | getattr(os, "O_BINARY", 0), 0o666)
+        except FileExistsError:
+            continue
+        return fd, caminho
+    raise FileExistsError("nao foi possivel criar um temporario em %s" % pasta)
+
+
+def _gravar_atomico(destino: str, escrever, force: bool) -> None:
+    """Escreve `escrever(ficheiro)` num temporario da mesma pasta e publica sem
+    substituir (salvo `force`)."""
     pasta = os.path.dirname(destino) or "."
-    fd, parcial = tempfile.mkstemp(prefix=".it_", suffix=sufixo, dir=pasta)
-    os.close(fd)
+    fd, parcial = _abrir_temporario(pasta)
     try:
-        escrever(parcial)
-        _permissao_do_umask(parcial)
+        with os.fdopen(fd, "wb") as fh:
+            escrever(fh)
         try:
             _publicar(parcial, destino, force)
         except FileExistsError:
@@ -235,11 +246,14 @@ def save_image(im: "Image.Image", out: str, force: bool = False,
     if parent:
         os.makedirs(parent, exist_ok=True)
     ext = os.path.splitext(out)[1].lower()
+    formato = Image.registered_extensions().get(ext)
+    if formato is None:
+        raise ValueError("extensao de saida desconhecida: %r (use .png, .jpg, .tif...)" % ext)
     save_im = _modo_compativel(im, ext)
     params = {}
     if ext in (".jpg", ".jpeg"):
         params["quality"] = 95
-    _gravar_atomico(out, lambda caminho: save_im.save(caminho, **params), ext, force)
+    _gravar_atomico(out, lambda fh: save_im.save(fh, format=formato, **params), force)
     return out
 
 
@@ -348,10 +362,7 @@ def download(source: str, out: str, *, is_file_id: bool = False,
             "nada foi gravado em %r" % out
         ) from exc
 
-    def escrever(caminho: str) -> None:
-        with open(caminho, "wb") as fh:
-            fh.write(data)
-    _gravar_atomico(out, escrever, os.path.splitext(out)[1], force)
+    _gravar_atomico(out, lambda fh: fh.write(data), force)
     return out
 
 

@@ -83,7 +83,11 @@ script em vez de reescrever PIL a cada página.
 
 Ele nunca grava por cima do original nem de um derivado existente sem `--force`. Sem `-o`, o nome
 sai da entrada (`enhance 117.jpg` grava `117_realce.png`), na pasta de onde se roda; guarde os
-derivados numa pasta própria (`-o derivados/117_realce.png`), separada dos originais.
+derivados numa pasta própria (`-o derivados/117_realce.png`), separada dos originais. Dois livros
+podem ter páginas com o mesmo nome (`livroA/117.jpg` e `livroB/117.jpg`): aí o nome padrão
+colide e o segundo comando é recusado; dê uma pasta de derivados por livro
+(`-o derivados/livroB/117_realce.png`). O `--force` grava por cima de qualquer ficheiro
+existente que se indique, menos da própria entrada: use-o só no derivado que quer refazer.
 
 Na varredura multiagente, os leitores não rodam scripts: leem só os ficheiros do seu lote
 ([guia 06](06-varredura-multiagente.md), §4B). Quem realça a página marcada `precisa_realce` é o
