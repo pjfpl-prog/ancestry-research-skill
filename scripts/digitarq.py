@@ -63,7 +63,8 @@ Por isso:
 Escolha conforme a pergunta. Nao existe cursor/snapshot do lado do servidor: se
 o acervo mudar durante a paginacao, resultado pode escapar em qualquer modo.
 
-Dependencia: requests  ->  pip install requests
+Dependencias: requests e Pillow  ->  pip install -r requirements.txt
+(sem o Pillow, o download confere o JPEG so pelos marcadores e avisa)
 
 Sem credenciais, sem dados pessoais e sem GUIDs reais embutidos: todos os
 identificadores sao fornecidos pelo utilizador na linha de comandos.
@@ -742,55 +743,93 @@ def _publicar(temporario, destino, sobrescrever):
     Move o temporario para o destino. Sem `sobrescrever`, a publicacao FALHA se o
     destino ja existir, mesmo que ele tenha aparecido durante o download (outro
     processo, outra janela): os.link nao substitui, ao contrario de os.replace.
-    Onde nao ha hard link (FAT, exFAT, algumas partilhas), reconfere a existencia
-    logo antes do replace; a janela fica minima, mas nao e zero.
+    Se o link falhar por outro motivo (FAT, exFAT, algumas partilhas, permissao),
+    o nome e reservado por criacao exclusiva (O_EXCL, que falha se o destino
+    existir) e so entao o temporario substitui a reserva, que e nossa. Em nenhum
+    caminho ha "conferir se existe" seguido de troca.
     """
+    existe = "'%s' apareceu durante o download; nada foi sobrescrito" % destino
     if sobrescrever:
         os.replace(temporario, destino)
         return
     try:
         os.link(temporario, destino)
     except FileExistsError:
-        raise FalhaImagem("'%s' apareceu durante o download; nada foi sobrescrito"
-                          % destino, "existe") from None
+        raise FalhaImagem(existe, "existe") from None
     except (OSError, NotImplementedError, AttributeError):
-        if os.path.exists(destino):
-            raise FalhaImagem("'%s' apareceu durante o download; nada foi sobrescrito"
-                              % destino, "existe") from None
-        os.replace(temporario, destino)
+        try:
+            fd = os.open(destino, os.O_CREAT | os.O_EXCL | os.O_WRONLY
+                         | getattr(os, "O_BINARY", 0))
+        except FileExistsError:
+            raise FalhaImagem(existe, "existe") from None
+        os.close(fd)
+        try:
+            os.replace(temporario, destino)
+        except OSError:
+            try:
+                os.remove(destino)  # a reserva vazia e nossa
+            except OSError:
+                pass
+            raise
         return
+    for espera in ESPERAS_REGISTO + (None,):
+        try:
+            os.remove(temporario)
+            return
+        except OSError:
+            if espera is None:
+                return  # o destino ja esta publicado; sobra so o .part, sem dano
+            time.sleep(espera)
+
+
+def _decodificador():
+    """Os modulos do Pillow que a conferencia usa, ou None se nao estao instalados."""
     try:
-        os.remove(temporario)
-    except OSError:
-        pass
+        from PIL import Image, ImageSequence
+    except ImportError:
+        return None
+    return Image, ImageSequence
 
 
 def _pillow_instalado():
-    try:
-        import PIL  # noqa: F401
-    except ImportError:
-        return False
-    return True
+    # A mesma importacao que a conferencia usa: "import PIL" podia funcionar com uma
+    # instalacao incompleta em que "from PIL import Image" falha.
+    return _decodificador() is not None
 
 
-def _jpeg_decodifica(caminho):
+def _conferir_jpeg(caminho):
     """
-    True se o Pillow abre e DECODIFICA o JPEG inteiro; None se o Pillow nao esta
-    instalado (a conferencia fica so nos marcadores, e o lote avisa). Os marcadores
-    FF D8 e FF D9 sozinhos deixavam passar um corpo sem imagem nenhuma.
+    Decodifica o JPEG inteiro (todos os quadros, se for MPO). Devolve um par
+    (estado, detalhe): "decodificado"; "invalido" (o decodificador recusou o
+    conteudo); "limite" (imagem grande demais para a protecao do Pillow, ou falta
+    de memoria: limitacao local, nao prova de imagem ruim); "sem_pillow" (a
+    conferencia fica so nos marcadores). Os marcadores FF D8 e FF D9 sozinhos
+    deixavam passar um corpo sem imagem nenhuma.
     """
-    try:
-        from PIL import Image
-    except ImportError:
-        return None
+    dec = _decodificador()
+    if dec is None:
+        return "sem_pillow", None
+    Image, ImageSequence = dec
+    from PIL import ImageFile
+    # Quem importar este modulo pode ter ligado LOAD_TRUNCATED_IMAGES; aqui o JPEG
+    # truncado tem de falhar, entao a conferencia desliga-o e repoe no fim.
+    anterior = ImageFile.LOAD_TRUNCATED_IMAGES
+    ImageFile.LOAD_TRUNCATED_IMAGES = False
     try:
         with Image.open(caminho) as im:
             if im.format not in ("JPEG", "MPO"):
-                return False
-            im.load()
-        return True
-    except Exception:  # noqa: BLE001 - qualquer falha do decodificador e imagem ruim
-        return False
+                return "invalido", "formato %s" % im.format
+            for quadro in ImageSequence.Iterator(im):
+                quadro.load()
+        return "decodificado", None
+    except Image.DecompressionBombError as exc:
+        return "limite", "imagem grande demais para conferir (%s)" % exc
+    except MemoryError:
+        return "limite", "memoria insuficiente para decodificar a imagem"
+    except Exception as exc:  # noqa: BLE001 - o resto e recusa do decodificador
+        return "invalido", str(exc)
+    finally:
+        ImageFile.LOAD_TRUNCATED_IMAGES = anterior
 
 
 def _baixar_imagem(session, file_id, destino, thumb=False, so_jpeg=False,
@@ -877,15 +916,26 @@ def _baixar_imagem(session, file_id, destino, thumb=False, so_jpeg=False,
             if esperado is not None and esperado != total:
                 raise FalhaImagem("fileId=%s veio com %d de %d bytes anunciados"
                                   % (file_id, total, esperado), "truncado")
+        validacao = "assinatura"
         if cabeca.startswith(JPEG_MAGIC):
             if not _jpeg_completo(cauda):
                 raise FalhaImagem("fileId=%s: JPEG sem o marcador final (FF D9); corpo "
                                   "truncado" % file_id, "truncado")
-            if _jpeg_decodifica(temporario) is False:
-                raise FalhaImagem("fileId=%s: o JPEG nao decodifica (corpo invalido ou "
-                                  "truncado); nada foi gravado" % file_id, "conteudo")
+            estado, detalhe = _conferir_jpeg(temporario)
+            if estado == "invalido":
+                raise FalhaImagem("fileId=%s: o JPEG nao decodifica (%s); nada foi gravado"
+                                  % (file_id, detalhe), "conteudo")
+            if estado == "limite":
+                raise FalhaImagem("fileId=%s: %s; nada foi gravado" % (file_id, detalhe),
+                                  "limite")
+            if estado == "sem_pillow" and sobrescrever and os.path.exists(destino):
+                raise FalhaImagem(
+                    "fileId=%s: sem o Pillow o JPEG so e conferido pelos marcadores, e isso "
+                    "nao basta para substituir '%s' com --force; instale o Pillow "
+                    "(pip install -r requirements.txt)" % (file_id, destino), "conteudo")
+            validacao = "decodificacao" if estado == "decodificado" else "marcadores"
         info = {"arquivo": destino, "bytes": total, "sha256": resumo.hexdigest(),
-                "ctype": ctype, "clen": clen}
+                "ctype": ctype, "clen": clen, "validacao": validacao}
         if antes_de_publicar is not None:
             antes_de_publicar(info)
         _publicar(temporario, destino, sobrescrever)
@@ -924,7 +974,7 @@ def cmd_download(args):
     out = args.saida or ("thumb_%s.jpg" % args.file_id if args.thumb else "%s.jpg" % args.file_id)
     out = os.path.abspath(out)
 
-    if os.path.exists(out) and not args.force:
+    if os.path.lexists(out) and not args.force:
         raise DigitarqError("'%s' ja existe. Use --force para sobrescrever ou indique "
                             "outro nome de saida." % out)
 
@@ -933,6 +983,9 @@ def cmd_download(args):
     # destruia o ficheiro bom. _baixar_imagem so publica depois de conferir.
     info = _baixar_imagem(session, args.file_id, out, thumb=args.thumb,
                           sobrescrever=bool(args.force))
+    if info["validacao"] == "marcadores":
+        sys.stderr.write("Aviso: Pillow nao instalado; o JPEG foi conferido so pelos "
+                         "marcadores, sem decodificar (pip install -r requirements.txt)\n")
     print("Gravado: %s (%d bytes)" % (out, info["bytes"]))
 
 
@@ -1055,8 +1108,10 @@ def _gravar_registo(pasta, registo, dormir):
 def _estado_cache(pasta, file_id, registo):
     """
     'cache' se o ficheiro existe e confere com o registo; 'baixar' se nao existe;
-    'alheio' se existe sem registo ou alterado. Arquivo alheio nunca e adotado nem
-    sobrescrito: uma miniatura com o mesmo nome passaria por pagina boa.
+    'alheio' se existe sem registo ou alterado; 'invalido' se confere com o registo
+    mas, registado sem decodificar, agora nao decodifica. Arquivo alheio ou invalido
+    nunca e adotado nem sobrescrito: uma miniatura com o mesmo nome passaria por
+    pagina boa.
     """
     nome = "%s.jpg" % file_id
     caminho = os.path.join(pasta, nome)
@@ -1072,6 +1127,15 @@ def _estado_cache(pasta, file_id, registo):
             return "alheio"
     except OSError:
         return "alheio"
+    if item.get("validacao") != "decodificacao":
+        # Registado por versao antiga ou sem o Pillow: so os marcadores foram vistos.
+        # Decodifica agora, no disco, sem pedido; se nao decodificar, o ficheiro fica
+        # como esta e o item falha, para ninguem o ler como pagina boa.
+        estado, _ = _conferir_jpeg(caminho)
+        if estado == "invalido":
+            return "invalido"
+        if estado == "decodificado":
+            item["validacao"] = "decodificacao"
     return "cache"
 
 
@@ -1111,13 +1175,16 @@ def baixar_lote(session, ids, pasta, orcamento=ORCAMENTO_PADRAO, thumb=False,
         if (isinstance(orcamento, bool) or not isinstance(orcamento, int)
                 or orcamento < 1):
             raise DigitarqError("orcamento tem de ser inteiro >= 1")
+        # Os itens existem (pendentes, sem tentativa) antes de tocar no disco: um erro
+        # de pasta ou de registo devolve o lote inteiro como pendente, com 0 pedidos,
+        # e o maestro sabe que nada foi baixado (antes vinha `itens: []`).
+        itens = [{"id": i, "estado": "pendente", "arquivo": None, "tentativas": 0,
+                  "erro": None} for i in ids]
+        resultado["itens"] = itens
         pasta = os.path.abspath(pasta)
         os.makedirs(pasta, exist_ok=True)
         registo = _ler_registo(pasta, tipo)
         resultado["pasta"] = pasta
-        itens = [{"id": i, "estado": "pendente", "arquivo": None, "tentativas": 0,
-                  "erro": None} for i in ids]
-        resultado["itens"] = itens
         _executar_lote(session, itens, pasta, orcamento, thumb, registo, resultado,
                        dormir, sortear, agora)
     except DigitarqError as exc:
@@ -1142,7 +1209,9 @@ def baixar_lote(session, ids, pasta, orcamento=ORCAMENTO_PADRAO, thumb=False,
                 pass
         return resultado
 
-    if resultado["parada"] == "servidor":
+    if resultado["parada"] == "erro":
+        resultado["codigo"] = SAIDA_ERRO
+    elif resultado["parada"] == "servidor":
         resultado["codigo"] = SAIDA_SERVIDOR
     elif resultado["parada"] == "orcamento":
         resultado["codigo"] = SAIDA_ORCAMENTO
@@ -1180,6 +1249,11 @@ def _executar_lote(session, itens, pasta, orcamento, thumb, registo, resultado,
             item["estado"] = "falhou"
             item["erro"] = ("arquivo sem registo ou alterado; mova-o ou use outra pasta")
             continue
+        if estado == "invalido":
+            item["estado"] = "falhou"
+            item["erro"] = ("o ficheiro em cache nao decodifica como JPEG; mova-o ou apague-o "
+                            "e repita (nada foi pedido nem sobrescrito)")
+            continue
 
         while not resultado["parada"]:
             if resultado["pedidos"] >= orcamento:
@@ -1197,6 +1271,7 @@ def _executar_lote(session, itens, pasta, orcamento, thumb, registo, resultado,
                 registo["itens"][item["id"]] = {
                     "arquivo": nome, "bytes": info["bytes"], "sha256": info["sha256"],
                     "ctype": info["ctype"], "clen": info["clen"],
+                    "validacao": info["validacao"],
                     "tentativas": item["tentativas"], "inicio": _carimbo(inicio),
                     "fim": _carimbo(agora())}
                 _gravar_registo(pasta, registo, dormir)
@@ -1207,6 +1282,19 @@ def _executar_lote(session, itens, pasta, orcamento, thumb, registo, resultado,
             except FalhaImagem as falha:
                 evento(file_id, item["tentativas"], falha)
                 item["erro"] = str(falha)
+                if falha.motivo == "disco":
+                    # Disco cheio ou sem permissao: problema local, nao do servidor. Para
+                    # ja, sem novos pedidos; nao entra nas falhas seguidas do servidor.
+                    item["estado"] = "falhou"
+                    resultado["erro"] = str(falha)
+                    parar("erro")
+                    break
+                if falha.motivo == "existe":
+                    # Outro processo criou o destino: o registo escrito para a nossa copia
+                    # nao vale para o ficheiro dele. Sai do registo; o ficheiro fica.
+                    registo["itens"].pop(file_id, None)
+                    item["estado"] = "falhou"
+                    break
                 falhas_seguidas += 1
                 if falha.motivo == "status" and falha.status == 403:
                     item["estado"] = "falhou"

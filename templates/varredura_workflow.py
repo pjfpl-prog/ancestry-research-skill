@@ -32,6 +32,8 @@ import unicodedata
 VERSAO = 2
 FASES = ["Listar", "Baixar", "Ler", "Consolidar"]
 ESTADOS_DOWNLOAD = ["ok", "cache", "falhou", "pendente"]
+# Codigo de saida que o download-lote produz para cada parada (None = sem parada).
+CODIGO_DA_PARADA = {"orcamento": 11, "servidor": 12, "erro": 1, "interrompido": 130}
 ESTADOS_PAGINA = ["lida", "sem_assento", "ilegivel", "precisa_realce", "falha_arquivo"]
 PYTHONS = ["python", "python3", "py"]
 # Os mesmos espacos que JS String.prototype.trim remove (str.strip() remove outros).
@@ -75,18 +77,21 @@ ESQUEMAS = {
             "sinalServidor": _TEXTO_OU_NULO,
             "erro": _TEXTO_OU_NULO,
             "codigo": _INTEIRO,
+            "tipo": _TEXTO,
             "itens": {
                 "type": "array",
                 "items": {
                     "type": "object",
                     "properties": {"id": _TEXTO,
                                    "estado": {"type": "string", "enum": ESTADOS_DOWNLOAD},
-                                   "tentativas": _INTEIRO},
+                                   "tentativas": _INTEIRO,
+                                   "erro": _TEXTO_OU_NULO},
                     "required": ["id", "estado", "tentativas"],
                 },
             },
         },
-        "required": ["pedidos", "parada", "sinalServidor", "codigo", "itens"],
+        "required": ["versao", "tipo", "pedidos", "orcamento", "parada", "sinalServidor",
+                     "codigo", "itens"],
     },
     "retornoLeitor": {
         "type": "object",
@@ -152,9 +157,10 @@ ESQUEMAS = {
             "paginas": {"type": "array"},
             "problemas": {"type": "array", "items": _TEXTO},
             "proximoInicio": {"type": ["integer", "null"]},
+            "pendencias": {"type": "array"},
         },
-        "required": ["versao", "janela", "orcamento", "parada", "lotes", "cobertura",
-                     "candidatos", "paginas", "problemas", "proximoInicio"],
+        "required": ["versao", "guid", "janela", "orcamento", "parada", "lotes", "cobertura",
+                     "candidatos", "paginas", "problemas", "proximoInicio", "pendencias"],
     },
 }
 
@@ -273,7 +279,7 @@ def _texto_alvo(v, nome, obrigatorio):
         if obrigatorio:
             falha("alvo.%s e obrigatorio" % nome)
         return None
-    if not isinstance(v, str) or len(v) > 120 or (obrigatorio and len(v) < 1) \
+    if not isinstance(v, str) or len(v) > 120 or (obrigatorio and v.strip(ESPACOS) == "") \
             or not sem_controle(v):
         falha("alvo.%s invalido" % nome)
     return v
@@ -307,20 +313,18 @@ def validar_args(args):
     if not eh_objeto(args):
         falha("args tem de ser objeto")
     tem_lista = args.get("lista") is not None
-    tem_guid = args.get("guid") is not None
-    if not tem_lista and not tem_guid:
-        falha("args precisa de guid ou de lista")
-    guid = guid_valido(args["guid"]) if tem_guid else None
+    # O guid e sempre obrigatorio: e a intencao do operador (ver o irmao JS).
+    if args.get("guid") is None:
+        falha("args precisa de guid (o livro que se quer varrer)")
+    guid = guid_valido(args["guid"])
     if tem_lista:
         lista = args["lista"]
         if not eh_objeto(lista) or not isinstance(lista.get("ids"), list):
             falha("args.lista tem de ser o objeto de images --json")
         if lista.get("guid") is None:
             falha("lista sem guid: gere-a com o digitarq.py atual (images --json)")
-        guid_lista = guid_valido(lista["guid"])
-        if tem_guid and guid != guid_lista:
+        if guid_valido(lista["guid"]) != guid:
             falha("guid difere do guid da lista")
-        guid = guid_lista
         inicio = inteiro(lista.get("fromIndex"), "lista.fromIndex", 0, MAX_SEGURO)
         quantos = inteiro(len(lista["ids"]), "lista.ids", 0, 500)
         # Comparacao estrita, como o === do JS: em Python False == 0 e True == 1.
@@ -361,7 +365,9 @@ def fnv1a32(s):
     """FNV-1a de 32 bits sobre um texto ASCII (igual ao digitarq.py)."""
     h = 0x811C9DC5
     for c in s:
-        h ^= ord(c) & 0xFFFF
+        if ord(c) > 0x7F:
+            falha("conferencia so de texto ASCII")
+        h ^= ord(c)
         h = (h * 16777619) & 0xFFFFFFFF
     return "fnv1a32:%08x" % h
 
@@ -387,6 +393,9 @@ def validar_lista(obj, cfg):
     ids = [normalizar_id(x) for x in obj["ids"]]
     if inteiro(obj.get("returned"), "lista.returned", 0, 500) != len(ids):
         falha("lista.returned difere do numero de ids")
+    if not ids:  # ver o irmao JS: lista vazia nunca e varredura
+        falha("lista vazia: a listagem falhou ou a janela esta fora do livro (inicio %d, "
+              "total %d)" % (inicio, total))
     esperado = min(cfg["quantos"], max(0, total - inicio))
     if len(ids) != esperado:
         falha("lista com %d ids; esperados %d" % (len(ids), esperado))
@@ -505,10 +514,29 @@ def _tentar_id(v):
 
 
 def validar_retorno_download(ret, ids_lote, concedido):
-    """Mesmas regras do irmao JS: invariantes das tentativas e parada `fatal`."""
+    """Mesmas regras do irmao JS (ver o comentario la): contrato completo do programa."""
+    erro_do_programa = ret.get("erro") if eh_objeto(ret) and isinstance(ret.get("erro"), str) \
+        else None
     invalido = {"ok": [], "falhou": list(ids_lote), "pendente": [], "pedidos": concedido,
-                "sinal": None, "fatal": None, "valido": False}
+                "sinal": None, "fatal": None, "orcamentoEsgotado": False,
+                "erro": erro_do_programa,
+                "erros": {i: "retorno do baixador invalido" for i in ids_lote},
+                "valido": False}
     if not eh_objeto(ret):
+        return invalido
+    if not _mesmo_inteiro(ret.get("versao"), 1) or ret.get("tipo") != "alta" \
+            or not _mesmo_inteiro(ret.get("orcamento"), concedido):
+        return invalido
+    if "parada" not in ret:
+        return invalido
+    parada = ret["parada"]
+    if parada is not None and (not isinstance(parada, str) or parada not in CODIGO_DA_PARADA):
+        return invalido
+    codigo = ret.get("codigo")
+    if parada is None:
+        if not (_mesmo_inteiro(codigo, 0) or _mesmo_inteiro(codigo, 10)):
+            return invalido
+    elif not _mesmo_inteiro(codigo, CODIGO_DA_PARADA[parada]):
         return invalido
     ped = _como_inteiro(ret.get("pedidos"))
     if ped is None or ped < 0 or ped > concedido:
@@ -516,6 +544,7 @@ def validar_retorno_download(ret, ids_lote, concedido):
     if not isinstance(ret.get("itens"), list):
         return invalido
     estado_de = {}
+    erros_item = {}
     soma_tentativas = 0
     for item in ret["itens"]:
         if not eh_objeto(item):
@@ -534,29 +563,37 @@ def validar_retorno_download(ret, ids_lote, concedido):
             return invalido
         soma_tentativas += tent
         estado_de[ident] = item["estado"]
+        if item["estado"] == "falhou":
+            erros_item[ident] = item["erro"][:300] if isinstance(item.get("erro"), str) \
+                else "falhou"
     if len(estado_de) != len(ids_lote):
         return invalido
     if soma_tentativas != ped:
+        return invalido
+    tem_falha = any(estado_de[i] == "falhou" for i in ids_lote)
+    tem_pendente = any(estado_de[i] == "pendente" for i in ids_lote)
+    if tem_pendente and parada is None:
+        return invalido
+    if _mesmo_inteiro(codigo, 0) and (tem_falha or tem_pendente):
+        return invalido
+    if _mesmo_inteiro(codigo, 10) and (not tem_falha or tem_pendente):
         return invalido
     sinal_bruto = ret.get("sinalServidor")
     if sinal_bruto is not None and not isinstance(sinal_bruto, str):
         return invalido
     sinal = sinal_bruto if sinal_bruto else None
-    if not sinal and ret.get("parada") == "servidor":
+    if not sinal and parada == "servidor":
         sinal = "servidor"
-    codigo = _como_inteiro(ret.get("codigo"))
-    fatal = None
-    if ret.get("parada") == "interrompido" or codigo == 130:
-        fatal = "interrompido"
-    elif ret.get("parada") == "erro" or codigo == 1:
-        fatal = "erro"
     return {
         "ok": [i for i in ids_lote if estado_de[i] in ("ok", "cache")],
         "falhou": [i for i in ids_lote if estado_de[i] == "falhou"],
         "pendente": [i for i in ids_lote if estado_de[i] == "pendente"],
         "pedidos": ped,
         "sinal": sinal,
-        "fatal": fatal,
+        "fatal": parada if parada in ("interrompido", "erro") else None,
+        "orcamentoEsgotado": parada == "orcamento",
+        "erro": erro_do_programa,
+        "erros": erros_item,
         "valido": True,
     }
 
@@ -570,7 +607,8 @@ def _textos(v):
 
 
 def _normalizar_pessoa(p):
-    if not eh_objeto(p) or not isinstance(p.get("nome"), str):
+    if not eh_objeto(p) or not isinstance(p.get("nome"), str) \
+            or p["nome"].strip(ESPACOS) == "":
         return None
     return {
         "nome": p["nome"],
@@ -582,11 +620,33 @@ def _normalizar_pessoa(p):
     }
 
 
+# Valores dos juizos do leitor (ver o irmao JS); fora disso o juizo fica vazio.
+JUIZOS = {
+    "isAlvo": ["sim", "candidato", "nao"],
+    "isHomonimo": ["sim", "possivel", "nao"],
+    "confianca": ["alta", "media", "baixa"],
+}
+
+
+def juizo(v, permitidos):
+    n = norm(v)
+    return n if n in permitidos else ""
+
+
+def _tem_letra_ou_numero(s):
+    """Algum caractere que e letra ou numero (Unicode). Espaco, controle e "[?]" nao contam."""
+    return any(c.isalnum() for c in s)
+
+
 def _normalizar_assento(a):
-    """Assento normalizado, ou None. Sem transcricao nao ha achado (references/06)."""
+    """Assento normalizado, ou None: transcricao com letra ou numero e tipo nao vazio."""
     if not eh_objeto(a) or not isinstance(a.get("pessoas"), list):
         return None
-    if not isinstance(a.get("transcricao"), str) or a["transcricao"].strip(ESPACOS) == "":
+    if not isinstance(a.get("transcricao"), str) or not _tem_letra_ou_numero(a["transcricao"]):
+        return None
+    if not isinstance(a.get("tipoAssento"), str) or a["tipoAssento"].strip(ESPACOS) == "":
+        return None
+    if not a["pessoas"]:
         return None
     pessoas = []
     for p in a["pessoas"]:
@@ -598,9 +658,9 @@ def _normalizar_assento(a):
         "tipoAssento": _texto_ou_vazio(a.get("tipoAssento")),
         "transcricao": _texto_ou_vazio(a.get("transcricao")),
         "pessoas": pessoas,
-        "isAlvo": _texto_ou_vazio(a.get("isAlvo")),
-        "isHomonimo": _texto_ou_vazio(a.get("isHomonimo")),
-        "confianca": _texto_ou_vazio(a.get("confianca")),
+        "isAlvo": juizo(a.get("isAlvo"), JUIZOS["isAlvo"]),
+        "isHomonimo": juizo(a.get("isHomonimo"), JUIZOS["isHomonimo"]),
+        "confianca": juizo(a.get("confianca"), JUIZOS["confianca"]),
         "notas": _texto_ou_vazio(a.get("notas")),
     }
 
@@ -640,6 +700,7 @@ def validar_retorno_leitor(ret, ids_lote):
     problemas = []
     fora_do_lote = []
     por_id = {}
+    repetidas = set()
     brutas = None
     if not eh_objeto(ret):
         problemas.append("retorno do leitor nao e objeto")
@@ -659,8 +720,9 @@ def validar_retorno_leitor(ret, ids_lote):
             fora_do_lote.append(ident)
             continue
         if ident in por_id:
-            if por_id[ident] is not None:
+            if ident not in repetidas:
                 problemas.append("pagina %s repetida; vai para semRetorno" % ident)
+            repetidas.add(ident)
             por_id[ident] = None
             continue
         n = _normalizar_pagina(p, ident)
@@ -806,6 +868,7 @@ async def maestro(args, agent, parallel, phase, log):
     estado = {"saldo": cfg["orcamento"], "pedidos": 0, "parada": None}
     nao_despachadas = []
     falha_download = []
+    erros_download = {}
     problemas = []
     paginas = []
     registos = [{"indice": i, "inicio": lista["inicio"] + i * cfg["tamanhoLote"],
@@ -855,17 +918,23 @@ async def maestro(args, agent, parallel, phase, log):
             estado["saldo"] -= d["pedidos"]
             estado["pedidos"] += d["pedidos"]
             registos[i]["download"] = d
-            falha_download.extend(d["falhou"])
+            for x in d["falhou"]:
+                falha_download.append(x)
+                erros_download[x] = d["erros"][x]
             nao_despachadas.extend(d["pendente"])
+            do_programa = " (%s)" % d["erro"][:200] if d["erro"] else ""
             if not d["valido"]:
                 estado["parada"] = {"motivo": "retorno_invalido", "sinal": None, "lote": i}
-                problemas.append("lote %d: retorno do baixador invalido; downloads suspensos" % i)
+                problemas.append("lote %d: retorno do baixador invalido; downloads suspensos%s"
+                                 % (i, do_programa))
+            elif d["fatal"]:
+                estado["parada"] = {"motivo": d["fatal"], "sinal": d["sinal"], "lote": i}
+                problemas.append('lote %d: o programa saiu com parada "%s"; downloads suspensos%s'
+                                 % (i, d["fatal"], do_programa))
             elif d["sinal"]:
                 estado["parada"] = {"motivo": "servidor", "sinal": d["sinal"], "lote": i}
-            elif d["fatal"]:
-                estado["parada"] = {"motivo": d["fatal"], "sinal": None, "lote": i}
-                problemas.append('lote %d: o programa saiu com parada "%s"; downloads suspensos'
-                                 % (i, d["fatal"]))
+            elif d["orcamentoEsgotado"]:
+                estado["parada"] = {"motivo": "orcamento", "sinal": None, "lote": i}
             ramos = ["ler"] + (["seguir"] if k + 1 < len(bloco) else [])
             await parallel(ramos, lambda x: ler(i, d["ok"]) if x == "ler"
                            else cadeia(bloco, k + 1))
@@ -877,6 +946,13 @@ async def maestro(args, agent, parallel, phase, log):
         await cadeia(bloco, 0)
 
     phase("Consolidar")
+    # Lote sem retorno de download conta como nao despachado (ver o irmao JS).
+    for i, ids_lote in enumerate(lotes):
+        if registos[i]["download"] is not None:
+            continue
+        for x in ids_lote:
+            if x not in nao_despachadas and x not in falha_download:
+                nao_despachadas.append(x)
     ordem = {x: n for n, x in enumerate(lista["ids"])}
     paginas.sort(key=lambda p: ordem[p["fileId"]])
     assentos = mark_homonyms(achatar(paginas))
@@ -891,18 +967,23 @@ async def maestro(args, agent, parallel, phase, log):
     cobertura = coverage_summary(paginas, lista["ids"], {
         "falhaDownload": falha_download, "naoDespachadas": nao_despachadas,
         "janelaCobreLivro": cobre_livro})
-    # Primeira imagem nao baixada nesta rodada: nao despachada OU falha de download.
+    # proximoInicio continua a janela; o que ficou para tras vai em pendencias (ver o JS).
     proximo_inicio = None
-    faltas = [n for n, x in enumerate(lista["ids"])
-              if x in nao_despachadas or x in falha_download]
+    faltas = [n for n, x in enumerate(lista["ids"]) if x in nao_despachadas]
     if faltas:
         proximo_inicio = lista["inicio"] + faltas[0]
     elif fim < lista["total"]:
         proximo_inicio = fim
-    if nao_despachadas or falha_download:
+    pendencias = []
+    for tipo in ("falhaDownload", "semRetorno", "precisaRealce", "falhaArquivo"):
+        for x in cobertura[tipo]:
+            pendencias.append({"fileId": x, "indice": lista["inicio"] + ordem[x], "tipo": tipo,
+                               "erro": erros_download.get(x) if tipo == "falhaDownload"
+                               else None})
+    pendencias.sort(key=lambda q: q["indice"])
+    if nao_despachadas:
         log("%d imagens ficaram por baixar nesta rodada; proximoInicio %s"
-            % (len(nao_despachadas) + len(falha_download),
-               "nenhum" if proximo_inicio is None else proximo_inicio))
+            % (len(nao_despachadas), "nenhum" if proximo_inicio is None else proximo_inicio))
     return {
         "versao": VERSAO,
         "guid": cfg["guid"],
@@ -916,6 +997,7 @@ async def maestro(args, agent, parallel, phase, log):
         "paginas": paginas,
         "problemas": problemas,
         "proximoInicio": proximo_inicio,
+        "pendencias": pendencias,
     }
 
 
