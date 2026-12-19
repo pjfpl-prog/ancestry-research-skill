@@ -7,6 +7,10 @@ nem todo resultado pertence à Torre do Tombo.
 > **Sem login.** Todos os endpoints abaixo são públicos e respondem JSON ou imagem
 > diretamente. Não há API key, cookie ou token necessário para consulta e download.
 
+> **Comandos.** `python scripts/digitarq.py ...` abrevia `<python-do-venv> <pasta-da-skill>/scripts/digitarq.py ...`,
+> rodado **a partir da pasta do acervo do projeto**: saídas relativas caem na pasta de onde se roda,
+> e nunca devem cair dentro da skill. Onde `python` não existe, use `python3`.
+
 O DigitArq é o catálogo arquivístico do ANTT. Cobre, entre muito mais:
 - **Registos paroquiais** (baptismos, casamentos, óbitos, mistos) digitalizados.
 - **Inquisição** (Lisboa, Évora, Coimbra) — processos e habilitações.
@@ -263,11 +267,13 @@ curl -s 'https://digitarq.arquivos.pt/api/docs/search?query=PT%2FTT%2FPRQ%2F<cod
 curl -s 'https://digitarq.arquivos.pt/api/docs/details/{GUID}' | jq .
 
 # 3) Listar as imagens; o CLI pagina até ao total e confere índice, total e IDs.
-#    Guarde fromIndex, total e returned junto com os IDs: são a prova da cobertura.
-python scripts/digitarq.py images "{GUID}" --json \
-  | jq '{fromIndex, total, returned}, (.results[] | {id, name})'
+#    Grave o JSON e só leia depois de o comando terminar bem: fromIndex, total,
+#    returned e os IDs são a prova da enumeração (não da leitura).
+python scripts/digitarq.py images "{GUID}" --json > imagens.json \
+  && jq '{fromIndex, total, returned}, (.results[] | {id, name})' imagens.json
 
-# 4) Baixar miniaturas para varrer, depois a página-alvo em alta-res
+# 4) Uma miniatura pontual para decidir, depois a página-alvo em alta-res.
+#    Para varrer muitas miniaturas: download-lote --thumb (pausa e orçamento), não um laço.
 python scripts/digitarq.py download N thumb-N.jpg --thumb
 python scripts/digitarq.py download N pagina-N.jpg
 ```
@@ -305,6 +311,6 @@ Depois de baixar em alta resolução:
 | Confirmar a geração seguinte | série `001` (baptismo) |
 | Fechar idade/cônjuge | série `003` (óbito) |
 | Ver detalhes/filiação no catálogo | `details/{GUID}` (Inquisição: campo "Estatuto social") |
-| Listar imagens de um livro | `digitarq.py images "{GUID}" --json` (API: `rdigital/{GUID}?fromIndex=I&max=K`, paginando até ao `total`) → `results[].id` = fileId |
-| Baixar página em alta-res | `digitarq.py download N` (API: `rdigital/dissemination?fileId=N`) |
-| Ver miniatura | `digitarq.py download N --thumb` (API: `rdigital/thumb?fileId=N`) |
+| Listar imagens de um livro | `scripts/digitarq.py images "{GUID}" --json` (API: `rdigital/{GUID}?fromIndex=I&max=K`, paginando até ao `total`) → `results[].id` = fileId |
+| Baixar página em alta-res | `scripts/digitarq.py download N` (API: `rdigital/dissemination?fileId=N`) |
+| Ver miniatura | `scripts/digitarq.py download N --thumb` (API: `rdigital/thumb?fileId=N`) |

@@ -1,5 +1,9 @@
 # Inquisição e "cristão-novo" para genealogia
 
+> **Comandos.** `python scripts/digitarq.py ...` abrevia `<python-do-venv> <pasta-da-skill>/scripts/digitarq.py ...`,
+> rodado **a partir da pasta do acervo do projeto**: saídas relativas caem na pasta de onde se roda,
+> e nunca devem cair dentro da skill. Onde `python` não existe, use `python3`.
+
 Referência prática para usar os fundos da **Inquisição (Santo Ofício)** como fonte
 genealógica, e para entender a marca histórico-jurídica **"cristão-novo"**.
 

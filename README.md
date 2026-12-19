@@ -98,17 +98,17 @@ caminhos de `references/`, `scripts/`, `templates/` e `examples/` são relativos
 ### 3. Instalar as dependências Python
 
 ```bash
-python -m venv .venv
-# Linux/macOS:  source .venv/bin/activate
-# Windows:      .venv\Scripts\activate
-pip install -r scripts/requirements.txt
+python -m venv .venv            # onde python não existe (Debian, Ubuntu): python3 -m venv .venv
+# Linux/macOS:
+.venv/bin/python -m pip install -r scripts/requirements.txt
+# Windows:
+.venv\Scripts\python.exe -m pip install -r scripts\requirements.txt
 ```
 
-Onde `python` não existe (Debian e Ubuntu, por exemplo), use `python3`. Anote o caminho do
-Python desse ambiente (`.venv/bin/python` no Linux e no macOS, `.venv\Scripts\python.exe` no
-Windows): é ele que o agente usa para rodar os scripts, a partir da pasta do acervo do
-projeto, para as saídas não caírem dentro da skill (ver `SKILL.md`, "Ferramentas
-especializadas").
+Chamar o Python do ambiente pelo caminho instala as dependências nele, mesmo sem ativá-lo.
+Anote o caminho **absoluto** desse Python: é ele que o agente usa para rodar os scripts, a
+partir da pasta do acervo do projeto, para as saídas não caírem dentro da skill (ver
+`SKILL.md`, "Ferramentas especializadas").
 
 ## Dependências
 

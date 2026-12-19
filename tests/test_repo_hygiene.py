@@ -12,6 +12,7 @@ Limites, ditos aqui para nao serem confundidos com garantia:
   * nao deteta genealogia real escrita em prosa.
 """
 import re
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -99,7 +100,11 @@ def test_readme_nao_manda_copiar_pasta_inexistente():
         if linha.strip().startswith("cp -r "):
             # cp -r ORIGEM... DESTINO: so as origens tem de existir no clone; o destino
             # e a pasta de skills do usuario (global ou do projeto de pesquisa).
-            for item in linha.split()[2:-1]:
+            partes = shlex.split(linha.strip())
+            assert len(partes) >= 4, "cp -r sem origem ou sem destino: %r" % linha
+            assert partes[-1].endswith(".claude/skills/ancestry-research/"), (
+                "destino inesperado no cp -r do README: %r" % partes[-1])
+            for item in partes[2:-1]:
                 alvo = RAIZ / item
                 assert alvo.exists(), "README manda copiar %r, que nao existe" % item
                 if alvo.is_dir():
