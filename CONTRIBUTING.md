@@ -35,10 +35,13 @@ git status --ignored --untracked-files=all
 ## Correr os testes
 
 ```bash
-pip install -r scripts/requirements.txt -r scripts/requirements-dev.txt
+pip install -r scripts/requirements.txt -r scripts/requirements-hemeroteca.txt -r scripts/requirements-dev.txt
 ruff check scripts tests templates
 pytest -q
 ```
+
+O `requirements-hemeroteca.txt` traz o PyMuPDF: sem ele, os testes de PDF da Hemeroteca saltam
+e tudo fica verde sem os ter corrido (o CI instala-o).
 
 Os testes do maestro de varredura (`templates/`) correm no **Node** (18 ou mais recente); sem
 Node eles saltam na sua máquina, mas no CI (`CI=true`) falham. Os testes não tocam na rede. Há um teste `live`, desligado por omissão, que confere o contrato
@@ -46,6 +49,12 @@ da API do DigitArq contra o servidor real; corra-o à mão antes de mexer no `di
 
 ```bash
 DIGITARQ_LIVE=1 pytest -q -m live
+```
+
+O mesmo vale para a Hemeroteca, antes de mexer no `hemeroteca_bn.py`:
+
+```bash
+HEMEROTECA_BN_LIVE=1 pytest -q -m live tests/test_hemeroteca_bn_live.py
 ```
 
 ## Se um segredo escapar

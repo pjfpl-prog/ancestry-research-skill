@@ -147,7 +147,8 @@ da skill: `<python-do-venv> <pasta-da-skill>/scripts/digitarq.py ...` (onde `pyt
 - `scripts/digitarq.py`: search, details, images, download e download-lote (lote em série, com
   pausa sorteada, orçamento e registo da pasta); não sobrescreva originais.
 - `scripts/hemeroteca_bn.py`: Hemeroteca da BN (Brasil) sem CAPTCHA: `edicoes` de um título por
-  termo (frase exata só com `%20`; lista vazia é ambígua), `pdf` da edição, `paginas` pelo OCR
+  termo (passe o termo em texto simples, sem aspas nem `%20`: o script envia a frase exata; lista
+  vazia é ambígua), `pdf` da edição, `paginas` pelo OCR
   embutido (declara a palavra usada), `extrair` página/recortes (declara truncamento), `dpi`.
   O mapa de títulos vem do navegador; OCR acha, a imagem prova. [Guia](references/18-hemeroteca-bn.md).
 - `scripts/image_tools.py`: crop, enhance, folio e split em derivados.
