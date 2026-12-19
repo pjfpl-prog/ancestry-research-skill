@@ -140,7 +140,10 @@ Gramps ou uma visualização autorizada, use [migração e manutenção](referen
 
 ## Ferramentas especializadas
 
-Confira `--help` da versão instalada; saídas ficam no acervo do projeto.
+Confira `--help` da versão instalada; saídas ficam no acervo do projeto. Rode cada script a
+partir da pasta do acervo, com o Python do ambiente onde instalou as dependências e o caminho
+da skill: `<python-do-venv> <pasta-da-skill>/scripts/digitarq.py ...` (onde `python` não existe,
+`python3`). Saídas relativas caem na pasta de onde se roda; nunca rode de dentro da skill.
 - `scripts/digitarq.py`: search, details, images, download e download-lote (lote em série, com
   pausa sorteada, orçamento e registo da pasta); não sobrescreva originais.
 - `scripts/hemeroteca_bn.py`: Hemeroteca da BN (Brasil) sem CAPTCHA: `edicoes` de um título por

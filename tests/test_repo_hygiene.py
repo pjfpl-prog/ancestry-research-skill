@@ -97,9 +97,9 @@ def test_readme_nao_manda_copiar_pasta_inexistente():
     readme = (RAIZ / "README.md").read_text(encoding="utf-8")
     for linha in readme.splitlines():
         if linha.strip().startswith("cp -r "):
-            for item in linha.split()[2:]:
-                if item.startswith("~") or item.startswith(".claude"):
-                    continue
+            # cp -r ORIGEM... DESTINO: so as origens tem de existir no clone; o destino
+            # e a pasta de skills do usuario (global ou do projeto de pesquisa).
+            for item in linha.split()[2:-1]:
                 alvo = RAIZ / item
                 assert alvo.exists(), "README manda copiar %r, que nao existe" % item
                 if alvo.is_dir():

@@ -69,18 +69,20 @@ Requisitos prévios: **Git** e **Python 3.10+**.
 ### 1. Clonar o repositório
 
 ```bash
-git clone https://github.com/<owner>/ancestry-research-skill.git
+git clone https://github.com/pjfpl-prog/ancestry-research-skill.git
 cd ancestry-research-skill
 ```
 
 ### 2. Tornar a skill disponível ao agente
 
-**Claude Code** — copie a pasta para o diretório de skills:
+**Claude Code** — copie a pasta para o diretório de skills. Os comandos rodam de dentro do
+clone; na skill por projeto, troque `/caminho/do/projeto` pela pasta do seu projeto de
+pesquisa (não pelo clone):
 
 ```bash
 # skill por projeto
-mkdir -p .claude/skills/ancestry-research
-cp -r references scripts templates examples SKILL.md LICENSE .claude/skills/ancestry-research/
+mkdir -p /caminho/do/projeto/.claude/skills/ancestry-research
+cp -r references scripts templates examples SKILL.md LICENSE /caminho/do/projeto/.claude/skills/ancestry-research/
 
 # OU skill global (todos os projetos)
 mkdir -p ~/.claude/skills/ancestry-research
@@ -101,6 +103,12 @@ python -m venv .venv
 # Windows:      .venv\Scripts\activate
 pip install -r scripts/requirements.txt
 ```
+
+Onde `python` não existe (Debian e Ubuntu, por exemplo), use `python3`. Anote o caminho do
+Python desse ambiente (`.venv/bin/python` no Linux e no macOS, `.venv\Scripts\python.exe` no
+Windows): é ele que o agente usa para rodar os scripts, a partir da pasta do acervo do
+projeto, para as saídas não caírem dentro da skill (ver `SKILL.md`, "Ferramentas
+especializadas").
 
 ## Dependências
 
@@ -152,8 +160,9 @@ ancestry-research-skill/
 ├── references/          # conhecimento de referência: endpoints, tipos de assento,
 │                        #   paleografia, lógica de quebra de muros, fontes por país
 ├── scripts/             # utilitários Python (busca, download, preparação de imagem...)
-│   └── requirements*.txt#   dependências Python (base, familysearch, hemeroteca)
-├── templates/           # modelos de saída: ficha de achado, dossiê, registo de fontes
+│   └── requirements*.txt#   dependências Python (base, hemeroteca, desenvolvimento)
+├── templates/           # modelos: ficha de operação, diário de pesquisa, pedido CRAV;
+│                        #   maestros da varredura e o agente leitor
 └── examples/            # exemplos com PLACEHOLDERS / registos públicos neutros
                          #   (nenhuma família real)
 ```

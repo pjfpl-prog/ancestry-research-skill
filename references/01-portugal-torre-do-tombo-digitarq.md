@@ -23,7 +23,7 @@ Todos partem do host `https://digitarq.arquivos.pt`.
 |---|---|---|
 | Busca | `GET /api/docs/search?query=TERMO&objType=DOCUMENT` | JSON: `total` + `results[]` |
 | Detalhe de um documento | `GET /api/docs/details/{GUID}` | JSON: descrição arquivística completa |
-| Lista de imagens de um doc | `GET /rdigital/{GUID}?fromIndex=0&max=500` | JSON: `results[]` de imagens |
+| Lista de imagens de um doc | `GET /rdigital/{GUID}?fromIndex=I&max=K` | JSON: **uma página** de `results[]`, com `fromIndex` e `total` (paginar até ao total, §5.1) |
 | Imagem em alta resolução | `GET /rdigital/dissemination?fileId=N` | JPEG (binário) |
 | Miniatura (thumbnail) | `GET /rdigital/thumb?fileId=N` | JPEG pequeno (binário) |
 
@@ -186,24 +186,34 @@ python scripts/digitarq.py images {GUID} --start 0 --max 12 --json
 
 ### 5.2. Baixar a imagem
 
+Use o CLI, não `curl -o`: o programa só grava resposta HTTP 200 que seja imagem inteira e,
+sem `--force`, não substitui ficheiro existente. O `curl -o` gravava uma página de erro como
+`.jpg` e sobrescrevia o original.
+
 Alta resolução (para leitura paleográfica):
 
 ```bash
-curl -s 'https://digitarq.arquivos.pt/rdigital/dissemination?fileId=N' -o pagina-N.jpg
+python scripts/digitarq.py download N pagina-N.jpg
 ```
 
 Miniatura (para varrer rápido qual imagem abrir):
 
 ```bash
-curl -s 'https://digitarq.arquivos.pt/rdigital/thumb?fileId=N' -o thumb-N.jpg
+python scripts/digitarq.py download N thumb-N.jpg --thumb
 ```
+
+Para mais de uma imagem, `download-lote` (uma por vez, com pausa, orçamento e registo da
+pasta) ou o maestro do [guia 06](06-varredura-multiagente.md). Os endpoints por baixo são
+`rdigital/dissemination?fileId=N` e `rdigital/thumb?fileId=N` (§10).
 
 ### 5.3. Mapear o número de fólio para a imagem
 
 Os assentos não têm número de página da web — têm o **fólio** escrito no canto do
 documento original. Para chegar à imagem certa:
 
-1. Liste as imagens (`/rdigital/{GUID}?fromIndex=0&max=500`) e guarde a **ordem** dos `id` (fileId).
+1. Liste as imagens com `python scripts/digitarq.py images "{GUID}" --json` (sem `--max`, o
+   CLI enumera até ao total e confere índice, total e IDs) e guarde a **ordem** dos `id`
+   (fileId). Um só pedido com `max=500` perde o fim dos livros maiores em silêncio.
 2. O índice na lista ≈ ordem de captura. Em geral, **imagem(n) ≈ fólio inicial + n**, mas
    isso é só orientação; o offset varia: as primeiras capturas costumam ser **capa, guardas e termo de abertura**
    (não numerados), por isso o fólio 1 não é a 1ª imagem.
@@ -212,9 +222,12 @@ documento original. Para chegar à imagem certa:
 4. Muitos livros têm **índice onomástico** no fim (ou início) — abra primeiro as últimas
    imagens; se houver índice, ele dá o fólio do nome e você converte fólio → imagem.
 
-> Quando o livro **não é indexado por nome**, a varredura é página-a-página. Divida as
-> imagens em lotes de ~10-13 entre subagentes; cada um baixa em alta-res, lê e devolve
-> achados (nome, data, filiação, fólio, fileId), marcando homónimos e nível de confiança.
+> Quando o livro **não é indexado por nome**, a varredura é página a página: use o maestro
+> do [guia 06](06-varredura-multiagente.md). Um agente baixa por vez, pelo `download-lote`, e
+> os leitores trabalham em paralelo sobre os ficheiros já baixados, devolvendo achados
+> (nome, data, filiação, fólio, fileId) com homónimos e nível de confiança marcados. Não
+> mande cada subagente baixar o seu lote: vários baixando ao mesmo tempo multiplicam a
+> carga sobre o serviço.
 
 ---
 
@@ -249,13 +262,14 @@ curl -s 'https://digitarq.arquivos.pt/api/docs/search?query=PT%2FTT%2FPRQ%2F<cod
 # 2) Ver a ficha do livro escolhido (confirmar datas/âmbito)
 curl -s 'https://digitarq.arquivos.pt/api/docs/details/{GUID}' | jq .
 
-# 3) Listar uma página; comparar total e IDs antes de declarar cobertura integral
-curl -s 'https://digitarq.arquivos.pt/rdigital/{GUID}?fromIndex=0&max=500' \
-  | jq '.results[] | {id, name}'
+# 3) Listar as imagens; o CLI pagina até ao total e confere índice, total e IDs.
+#    Guarde fromIndex, total e returned junto com os IDs: são a prova da cobertura.
+python scripts/digitarq.py images "{GUID}" --json \
+  | jq '{fromIndex, total, returned}, (.results[] | {id, name})'
 
 # 4) Baixar miniaturas para varrer, depois a página-alvo em alta-res
-curl -s 'https://digitarq.arquivos.pt/rdigital/thumb?fileId=N'          -o thumb-N.jpg
-curl -s 'https://digitarq.arquivos.pt/rdigital/dissemination?fileId=N'  -o pagina-N.jpg
+python scripts/digitarq.py download N thumb-N.jpg --thumb
+python scripts/digitarq.py download N pagina-N.jpg
 ```
 
 ---
@@ -291,6 +305,6 @@ Depois de baixar em alta resolução:
 | Confirmar a geração seguinte | série `001` (baptismo) |
 | Fechar idade/cônjuge | série `003` (óbito) |
 | Ver detalhes/filiação no catálogo | `details/{GUID}` (Inquisição: campo "Estatuto social") |
-| Listar imagens de um livro | `rdigital/{GUID}?fromIndex=0&max=500` → `results[].id` = fileId |
-| Baixar página em alta-res | `rdigital/dissemination?fileId=N` |
-| Ver miniatura | `rdigital/thumb?fileId=N` |
+| Listar imagens de um livro | `digitarq.py images "{GUID}" --json` (API: `rdigital/{GUID}?fromIndex=I&max=K`, paginando até ao `total`) → `results[].id` = fileId |
+| Baixar página em alta-res | `digitarq.py download N` (API: `rdigital/dissemination?fileId=N`) |
+| Ver miniatura | `digitarq.py download N --thumb` (API: `rdigital/thumb?fileId=N`) |

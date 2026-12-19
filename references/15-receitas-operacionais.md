@@ -2,9 +2,11 @@
 
 Use a receita da pergunta atual junto com [execução guiada](14-execucao-guiada.md). Os valores entre marcadores são substituídos apenas por dados observados; comandos são moldes e não devem ser executados com placeholders. Caminhos com espaços precisam de citação segura. Receitas de serviços leem condições atuais, não liberam restrições.
 
+Nos moldes, `python scripts/...` abrevia `<python-do-venv> <pasta-da-skill>/scripts/...`, rodado **a partir da pasta do acervo do projeto**: saídas relativas (`DESTINO.jpg`, `-o DERIVADO.png`) caem na pasta de onde se roda, e nunca devem cair dentro da skill. Onde `python` não existe, use `python3`.
+
 ## A. DigitArq: encontrar livro ou processo
 **Entrada:** lugar/cota/termo autorizado, evento e faixa justificável.
-1. No diretório da skill instalada, confira `python scripts/digitarq.py search --help`.
+1. A partir da pasta do acervo, confira `python scripts/digitarq.py search --help`.
 2. Para termo, `python scripts/digitarq.py search "TERMO" --max 30 --json`; para cota, acrescente `--sort reference_code`. Só use `--with-images` se pretende limitar a descoberta a itens com arquivos; não o use para concluir inexistência de livro.
 3. Guarde JSON e leia total, returned, notes e IDs únicos. O limite máximo do script não torna a pesquisa exaustiva.
 4. Abra `python scripts/digitarq.py details "GUID" --json` para candidato pertinente. Confira título, datas, cota e conteúdo. Catálogo do livro não indexa necessariamente cada pessoa.
@@ -15,7 +17,7 @@ Detalhes: [DigitArq](01-portugal-torre-do-tombo-digitarq.md).
 ## B. Enumerar e ler imagens / inventários
 1. Liste um lote: `python scripts/digitarq.py images "GUID" --start 0 --max 12 --json`.
 2. Valide posição inicial e unicidade; para página posterior use o índice anterior validado mais a quantidade recebida. Um retorno do início do livro em vez do lote pedido não conta como nova cobertura.
-3. Baixe a imagem com fileId observado: `python scripts/digitarq.py download "FILE_ID" "DESTINO.jpg"`. Sem `--force`; conflito de destino exige comparação, não sobrescrita.
+3. Para uma imagem pontual, baixe com o fileId observado: `python scripts/digitarq.py download "FILE_ID" "DESTINO.jpg"`. Sem `--force`; conflito de destino exige comparação, não sobrescrita. Para um lote ou um livro sem índice, não encadeie downloads avulsos: use `python scripts/digitarq.py download-lote --pasta "PASTA" --orcamento N FILE_ID ...` (uma imagem por vez, pausa, orçamento e registo da pasta) ou o maestro do [guia 06](06-varredura-multiagente.md). Cada `download-lote` tem orçamento próprio: ao rodar vários à mão, some os pedidos e respeite o teto combinado com o usuário.
 4. Examine índice interno, página-alvo e continuação. Num inventário, priorize abertura, herdeiros, tutores, partilha e anexos de idade/batismo/emancipação. Data de abertura não limita anos dos anexos.
 5. Para copiar uma certidão anexa, cite processo/imagem/folha da cópia E livro/folha transcritos, se legíveis. Não diga que abriu o livro paroquial quando só leu a certidão.
 6. Mantenha lista de imagens lidas, leitura indireta, ilegíveis e restantes; lotes arquivados não são lotes examinados.

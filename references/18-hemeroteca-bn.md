@@ -92,6 +92,22 @@ acesso funcionando:
   User-Agent de navegador para passar: se a BN recusar a identificação, registre o fato no §6.6.
 - **Não burle CAPTCHA.** Se o caminho exige CAPTCHA, ou você resolve à mão, ou aquele material fica
   fora da sua cobertura e você **declara isso**. O script não toca no visualizador oficial.
+- **O que a BN diz sobre acesso por programa** (lido em 09/12/2026 e conferido em 18/12/2026).
+  Não achamos regra sobre acesso automatizado. Os textos da BN tratam de direito autoral, não de
+  robôs:
+  - a [página de reprodução do acervo](https://www.gov.br/bn/pt-br/servicos/reproducao-do-acervo-1)
+    e a Instrução de Serviço FBN nº 02, de 18/10/2017, que ela publica;
+  - o [guia prático da Hemeroteca Digital](https://www.gov.br/bn/pt-br/atuacao/colecoes-e-servicos-aos-leitores/publicacoes-seriadas/tutorial-basico_hdb_v5.pdf).
+
+  O guia diz que publicação com restrição de direito autoral não oferece o PDF, e que o download
+  de imagem é livre para uso privativo de quem copia. Reproduzir em qualquer meio só vale para o
+  que está em domínio público, ou com autorização do detentor dos direitos: a BN não licencia o
+  uso. O `memoria.bn.gov.br` não publica `robots.txt` (404 num navegador comum, em 18/12/2026); no
+  `hemeroteca-pdf.bn.gov.br`, o mesmo endereço responde 403. O sinal de política que existe é o
+  CAPTCHA por página no visualizador (§6.5).
+
+  Por isso: uso de pesquisa, um pedido por vez, o visualizador fora e nada de redistribuir o que
+  não está em domínio público.
 
 ---
 
@@ -243,15 +259,23 @@ serve para automação, e este repositório não tenta contornar isso.
 
 ### 6.6 Identificação (medido em 09/12/2026)
 
-Num teste curto, um pedido por vez e com pausa sorteada, a lista de ocorrências e o servidor de PDF
-atenderam igual a um navegador o User-Agent do script (`hemeroteca-bn-cli/1.0`), o do
-`python-requests` e o do Chromium com e sem janela: mesmas edições e PDF íntegro (206 com
-`Range`). Para identificação que o servidor não reconhece como navegador, a lista vem sem os
-scripts de *postback* do ASP.NET, mas a tabela é a mesma.
+Num teste curto (3 pedidos por identidade, um por vez, de IP residencial), a lista de ocorrências
+respondeu 200, com as mesmas 9 edições, a estas identificações:
+- o User-Agent do script (`hemeroteca-bn-cli/1.0`);
+- o do `python-requests`;
+- o do Chromium, com e sem janela.
 
-A exceção medida: User-Agent que contém **`Claude`** recebe `403 Request forbidden by
-administrative rules`, com ou sem `Referer`. O navegador embutido em aplicativos do Claude se
-anuncia assim. Para conferir à mão, use um navegador comum.
+O servidor de PDF respondeu 206 ao pedido dos primeiros 2.048 bytes (`Range`), começando por
+`%PDF-`, para todas elas. O PDF inteiro não foi baixado nesse teste. Para identificação que o
+servidor não reconhece como navegador, a lista vem sem os scripts de *postback* do ASP.NET, mas
+a tabela é a mesma.
+
+A exceção medida, **só na lista de ocorrências** (`memoria.bn.gov.br`): User-Agent que contém
+**`Claude`** recebe `403 Request forbidden by administrative rules`, com ou sem `Referer`. No
+servidor de PDF esse caso não foi testado. O navegador embutido em aplicativos do Claude se
+anuncia assim: em 18/12/2026, ele recebeu esse 403 já na página inicial do `memoria.bn.gov.br`.
+No mesmo dia, um Chrome comum recebeu a resposta normal do servidor (404 para o `robots.txt`).
+Para conferir à mão, use um navegador comum.
 
 ---
 
