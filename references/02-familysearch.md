@@ -115,7 +115,7 @@ original document" / "Document Information"). Sempre que possível, salte do ind
 e leia o assento original — o índice resume e por vezes erra.
 
 - Um item `1:1:` traz os campos extraídos + a coleção de origem + (às vezes) o link para a imagem.
-- Um item `3:1:` é a imagem em si, exibida num **visualizador deepzoom** (ver §5 sobre limitações).
+- Um item `3:1:` é a imagem em si, exibida num **visualizador deepzoom** (ver §6 sobre limitações e §5 sobre guardar imagens).
 
 ---
 

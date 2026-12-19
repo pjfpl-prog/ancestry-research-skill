@@ -69,18 +69,20 @@ Requisitos prévios: **Git** e **Python 3.10+**.
 ### 1. Clonar o repositório
 
 ```bash
-git clone https://github.com/<owner>/ancestry-research-skill.git
+git clone https://github.com/pjfpl-prog/ancestry-research-skill.git
 cd ancestry-research-skill
 ```
 
 ### 2. Tornar a skill disponível ao agente
 
-**Claude Code** — copie a pasta para o diretório de skills:
+**Claude Code** — copie a pasta para o diretório de skills. Os comandos rodam de dentro do
+clone; na skill por projeto, troque `/caminho/do/projeto` pela pasta do seu projeto de
+pesquisa (não pelo clone):
 
 ```bash
 # skill por projeto
-mkdir -p .claude/skills/ancestry-research
-cp -r references scripts templates examples SKILL.md LICENSE .claude/skills/ancestry-research/
+mkdir -p /caminho/do/projeto/.claude/skills/ancestry-research
+cp -r references scripts templates examples SKILL.md LICENSE /caminho/do/projeto/.claude/skills/ancestry-research/
 
 # OU skill global (todos os projetos)
 mkdir -p ~/.claude/skills/ancestry-research
@@ -96,11 +98,17 @@ caminhos de `references/`, `scripts/`, `templates/` e `examples/` são relativos
 ### 3. Instalar as dependências Python
 
 ```bash
-python -m venv .venv
-# Linux/macOS:  source .venv/bin/activate
-# Windows:      .venv\Scripts\activate
-pip install -r scripts/requirements.txt
+python -m venv .venv            # onde python não existe (Debian, Ubuntu): python3 -m venv .venv
+# Linux/macOS:
+.venv/bin/python -m pip install -r scripts/requirements.txt
+# Windows:
+.venv\Scripts\python.exe -m pip install -r scripts\requirements.txt
 ```
+
+Chamar o Python do ambiente pelo caminho instala as dependências nele, mesmo sem ativá-lo.
+Anote o caminho **absoluto** desse Python: é ele que o agente usa para rodar os scripts, a
+partir da pasta do acervo do projeto, para as saídas não caírem dentro da skill (ver
+`SKILL.md`, "Ferramentas especializadas").
 
 ## Dependências
 
@@ -152,8 +160,9 @@ ancestry-research-skill/
 ├── references/          # conhecimento de referência: endpoints, tipos de assento,
 │                        #   paleografia, lógica de quebra de muros, fontes por país
 ├── scripts/             # utilitários Python (busca, download, preparação de imagem...)
-│   └── requirements*.txt#   dependências Python (base, familysearch, hemeroteca)
-├── templates/           # modelos de saída: ficha de achado, dossiê, registo de fontes
+│   └── requirements*.txt#   dependências Python (base, hemeroteca, desenvolvimento)
+├── templates/           # modelos: ficha de operação, diário de pesquisa, pedido CRAV;
+│                        #   maestros da varredura e o agente leitor
 └── examples/            # exemplos com PLACEHOLDERS / registos públicos neutros
                          #   (nenhuma família real)
 ```

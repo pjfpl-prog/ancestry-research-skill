@@ -1,5 +1,9 @@
 # Inquisição e "cristão-novo" para genealogia
 
+> **Comandos.** `python scripts/digitarq.py ...` abrevia `<python-do-venv> <pasta-da-skill>/scripts/digitarq.py ...`,
+> rodado **a partir da pasta do acervo do projeto**: saídas relativas caem na pasta de onde se roda,
+> e nunca devem cair dentro da skill. Onde `python` não existe, use `python3`.
+
 Referência prática para usar os fundos da **Inquisição (Santo Ofício)** como fonte
 genealógica, e para entender a marca histórico-jurídica **"cristão-novo"**.
 
@@ -208,9 +212,9 @@ Razões:
    → anote o **grau** ("meio", "um quarto" — §2c) para saber em que geração procurar.
 3. **Listar as imagens** do processo e baixar a(s) da **capa** (marca "Xão novo") e da
    **sessão de genealogia**:
-   ```
-   GET https://digitarq.arquivos.pt/rdigital/{GUID}?fromIndex=0&max=500
-   GET https://digitarq.arquivos.pt/rdigital/dissemination?fileId=N
+   ```bash
+   python scripts/digitarq.py images "{GUID}" --json   # enumera até ao total
+   python scripts/digitarq.py download N              # alta resolução, sem sobrescrever
    ```
 4. **Ler em paleografia** (ampliar/recortar — `03-paleografia.md`) pais → avós → bisavós,
    anotando quem foi **"penitenciado"**.
