@@ -184,8 +184,9 @@ def test_p8_get_json_nao_quebra_com_retry_after_absurdo(cabecalho, monkeypatch):
     sessao = SessaoRoteiro([RespostaJson(429, headers={"Retry-After": cabecalho}),
                             RespostaJson(200, {"ok": 1})])
     assert digitarq._get_json(sessao, "u", delay=0.5) == {"ok": 1}
-    # Antes: max(nan, 0.5) devolvia nan e time.sleep(nan) lancava ValueError.
-    assert dormidas == [0.5]
+    # Antes: max(nan, 0.5) devolvia nan e time.sleep(nan) lancava ValueError. A espera
+    # e o piso de 1 s (ESPERA_MINIMA_RETENTATIVA), que vale mesmo com --delay menor.
+    assert dormidas == [digitarq.ESPERA_MINIMA_RETENTATIVA]
 
 
 def test_p8_get_json_para_com_espera_longa(monkeypatch):
@@ -1172,3 +1173,85 @@ def test_p18_memoria_insuficiente_e_erro_local_e_para(tmp_path, monkeypatch):
     res, sessao, _, _ = rodar_lote(tmp_path, ["101", "102", "103"])
     assert sessao.pedidos == ["101"] and res["parada"] == "erro"
     assert res["sinalServidor"] is None
+
+
+
+# --------------------------------------------------------------------------- #
+# P19 (issue #2): espera minima entre tentativas e ligacao que cai a meio
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("delay", [0.0, 0.5])
+def test_p19_delay_zero_nao_zera_a_espera_entre_tentativas(delay, monkeypatch):
+    # Antes: com --delay 0, a espera comecava em 0 e dobrava para 0, e as tres
+    # tentativas em 429 saiam em sequencia, justamente quando o servidor pedia calma.
+    dormidas = []
+    monkeypatch.setattr(digitarq.time, "sleep", dormidas.append)
+    sessao = SessaoRoteiro([RespostaJson(429)] * digitarq.MAX_RETRIES)
+    with pytest.raises(digitarq.DigitarqError):
+        digitarq._get_json(sessao, "u", delay=delay)
+    assert sessao.pedidos == digitarq.MAX_RETRIES
+    assert dormidas == [1.0, 2.0]
+
+
+def test_p19_erro_de_rede_tambem_espera_o_piso(monkeypatch):
+    dormidas = []
+    monkeypatch.setattr(digitarq.time, "sleep", dormidas.append)
+    erro = digitarq.requests.exceptions.ConnectionError("caiu")
+    sessao = SessaoRoteiro([erro, erro, RespostaJson(200, {"ok": 1})])
+
+    def get(url, params=None, **kwargs):
+        sessao.pedidos += 1
+        r = sessao.respostas.pop(0)
+        if isinstance(r, BaseException):
+            raise r
+        return r
+    sessao.get = get
+    assert digitarq._get_json(sessao, "u", delay=0.0) == {"ok": 1}
+    assert dormidas == [1.0, 2.0]
+
+
+@pytest.fixture
+def servidor_que_corta():
+    """Servidor HTTP local (127.0.0.1) que anuncia o corpo inteiro e fecha a ligacao
+    a meio, como o teste do Marcos na issue #2."""
+    import http.server
+    import threading
+
+    corpo = jpeg_bom(14400)
+
+    class Tratador(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 - nome imposto pelo http.server
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(corpo)))
+            self.end_headers()
+            self.wfile.write(corpo[:len(corpo) // 2])
+            self.wfile.flush()
+            self.close_connection = True
+
+        def log_message(self, *args):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Tratador)
+    fio = threading.Thread(target=srv.serve_forever, daemon=True)
+    fio.start()
+    try:
+        yield "http://127.0.0.1:%d" % srv.server_address[1]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+@pytest.mark.parametrize("thumb", [False, True])
+def test_p19_ligacao_que_cai_a_meio_e_erro_de_rede_sem_traceback(servidor_que_corta, thumb,
+                                                                 tmp_path, monkeypatch, capsys):
+    # Com rede de verdade (servidor local): sai ERRO com mensagem de rede, codigo 1, e
+    # nada fica na pasta. Antes, o primeiro bloco era lido fora do try (traceback), e
+    # nos seguintes a mensagem dizia "erro ao gravar", como se fosse o disco.
+    monkeypatch.setattr(digitarq, "DISSEMINATION_URL", servidor_que_corta + "/img")
+    monkeypatch.setattr(digitarq, "THUMB_URL", servidor_que_corta + "/thumb")
+    argv = ["download", "117", str(tmp_path / "117.jpg")] + (["--thumb"] if thumb else [])
+    assert digitarq.main(argv) == 1
+    err = capsys.readouterr().err
+    assert "117" in err and ("interrompida" in err or "anunciados" in err)
+    assert "erro ao gravar" not in err and "Traceback" not in err
+    assert list(tmp_path.iterdir()) == []

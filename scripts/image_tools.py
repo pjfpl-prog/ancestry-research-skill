@@ -44,6 +44,7 @@ except ImportError:  # pragma: no cover - mensagem amigavel
     raise
 
 # urllib e da biblioteca-padrao; so e usado no sub-comando 'download'.
+import http.client
 import urllib.request
 
 # DigitArq / Torre do Tombo: endpoint de imagem em alta resolucao (sem login).
@@ -191,8 +192,21 @@ def download(source: str, out: str, *, is_file_id: bool = False,
         os.makedirs(parent, exist_ok=True)
 
     req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = resp.read()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = resp.read()
+            cabecalhos = getattr(resp, "headers", None)
+    except http.client.HTTPException as exc:
+        # A ligacao que cai a meio levanta IncompleteRead, que herda de HTTPException
+        # e nao de OSError: o main() nao o apanhava e saia traceback em vez de "ERRO:".
+        raise RuntimeError("download incompleto de %s (%s); nada foi gravado" % (url, exc)) \
+            from None
+    clen = cabecalhos.get("Content-Length") if cabecalhos is not None else None
+    codificado = cabecalhos.get("Content-Encoding") if cabecalhos is not None else None
+    if clen is not None and not codificado and str(clen).strip().isdigit() \
+            and int(clen) != len(data):
+        raise RuntimeError("download incompleto de %s: %d de %s bytes anunciados; nada foi "
+                           "gravado" % (url, len(data), str(clen).strip()))
     if not data:
         raise RuntimeError("download vazio (0 bytes) - verifique o fileId/url")
 

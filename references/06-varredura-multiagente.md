@@ -159,7 +159,7 @@ serviço**, e moram no programa, não na boa vontade do agente:
 Os pedidos de metadados ficam fora do orçamento e acontecem antes do primeiro download. Uma
 invocação de `images` pede a janela inteira (até 500) num pedido HTTP; se o servidor a
 devolver em páginas menores, são mais pedidos, com a pausa do `--delay` (0,5 s por omissão)
-entre eles. Cada pedido de metadados pode ainda ter até 3 tentativas em 429 ou 5xx. `search`
+entre eles. Cada pedido de metadados pode ainda ter até 3 tentativas em 429 ou 5xx, com espera de pelo menos 1 s antes da segunda e 2 s antes da terceira, mesmo com `--delay 0`. `search`
 faz um pedido por página de 10 resultados; `details`, um pedido, sem `--delay`. Entre duas
 invocações separadas do programa não há pausa nenhuma: quem as encadeia é que espaça.
 
