@@ -167,9 +167,19 @@ def _sessao():
     return s
 
 
-def _ficheiro_ritmo(url):
+def _usuario():
+    try:
+        import getpass
+        return re.sub(r"[^A-Za-z0-9._-]", "_", getpass.getuser()) or "usuario"
+    except Exception:  # noqa: BLE001 - sem nome de usuario, um nome fixo serve
+        return "usuario"
+
+
+def _ficheiro_ritmo(url, tipo="ritmo"):
+    """Ficheiro por servidor E por usuario: num /tmp partilhado, o de outro usuario
+    podia ser ilegivel ou impossivel de substituir, e a pausa perdia-se."""
     host = (urlsplit(url).hostname or "desconhecido").lower()
-    nome = "hemeroteca-bn-ritmo-%s.txt" % re.sub(r"[^a-z0-9.-]", "_", host)
+    nome = "hemeroteca-bn-%s-%s-%s.txt" % (tipo, re.sub(r"[^a-z0-9.-]", "_", host), _usuario())
     return os.path.join(RITMO_DIR or tempfile.gettempdir(), nome)
 
 
@@ -182,14 +192,32 @@ def _ultimo_pedido(caminho):
     return valor if math.isfinite(valor) else None
 
 
-def _marcar_pedido(caminho):
-    """Grava a hora do pedido (melhor esforco: sem gravar, vale a pausa da sessao)."""
+def _gravar_hora(caminho, valor):
+    """Grava um instante no ficheiro (melhor esforco; o temporario nunca fica)."""
+    tmp = None
     try:
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(caminho), prefix=".ritmo.", suffix=".tmp")
         with os.fdopen(fd, "w", encoding="ascii") as fh:
-            fh.write("%.3f" % time.time())
+            fh.write("%.3f" % valor)
         os.replace(tmp, caminho)
+        tmp = None
     except OSError:
+        pass
+    finally:
+        if tmp is not None:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def _marcar_pedido(session, url):
+    """Hora do pedido no ficheiro do servidor (entre execucoes) e na sessao (relogio
+    monotonico, que vale mesmo se o ficheiro nao gravar ou o relogio saltar)."""
+    _gravar_hora(_ficheiro_ritmo(url), time.time())
+    try:
+        session.hemeroteca_ultimo = time.monotonic()
+    except AttributeError:
         pass
 
 
@@ -204,17 +232,26 @@ def _pausar(session, url, delay):
     execucao, e um laco de `pdf` mandava os pedidos em sequencia, sem intervalo.
     `delay=0` desliga (testes).
     """
+    ate = _ultimo_pedido(_ficheiro_ritmo(url, "espera"))
+    if ate is not None and ate > time.time():
+        quando = time.strftime("%d/%m %H:%M", time.localtime(ate))
+        raise HemerotecaError("o servidor pediu para esperar ate %s (Retry-After); retome "
+                              "depois dessa hora" % quando)
     if not delay or delay <= 0:
         return
     alvo = random.uniform(delay, delay * 2)
+    esperas = []
     ultimo = _ultimo_pedido(_ficheiro_ritmo(url))
     agora = time.time()
-    if ultimo is not None and ultimo <= agora:
-        espera = alvo - (agora - ultimo)
-    elif ultimo is not None or getattr(session, "hemeroteca_pedidos", 0):
-        espera = alvo  # relogio do ficheiro no futuro, ou ficheiro que nao grava
-    else:
-        espera = 0
+    if ultimo is not None:
+        # relogio do ficheiro no futuro (relogio que saltou): pausa inteira
+        esperas.append(alvo - (agora - ultimo) if ultimo <= agora else alvo)
+    na_sessao = getattr(session, "hemeroteca_ultimo", None)
+    if na_sessao is not None:
+        esperas.append(alvo - (time.monotonic() - na_sessao))
+    elif getattr(session, "hemeroteca_pedidos", 0):
+        esperas.append(alvo)
+    espera = max(esperas) if esperas else 0
     if espera > 0:
         time.sleep(espera)
 
@@ -238,6 +275,11 @@ def _sleep_from_retry_after(resp, fallback):
     if not math.isfinite(segundos) or segundos < 0:
         return fallback
     if segundos > RETRY_AFTER_MAX:
+        # Guarda o prazo: a execucao seguinte tambem nao pede antes dele (teto de 7
+        # dias para um cabecalho absurdo nao travar o script para sempre).
+        url = getattr(resp, "url", None)
+        if url:
+            _gravar_hora(_ficheiro_ritmo(url, "espera"), time.time() + min(segundos, 7 * 86400))
         raise HemerotecaError("o servidor pediu para esperar %d s (Retry-After); pare e "
                               "retome depois" % segundos)
     return max(segundos, fallback)
@@ -252,7 +294,6 @@ def _get(session, url, delay=DEFAULT_DELAY, stream=False, referer=None):
     espera = max(delay, 1.0)
     ultimo = ""
     headers = {"Referer": referer} if referer else None
-    ritmo = _ficheiro_ritmo(url)
     for tentativa in range(1, MAX_RETRIES + 1):
         _pausar(session, url, delay)
         try:
@@ -261,19 +302,24 @@ def _get(session, url, delay=DEFAULT_DELAY, stream=False, referer=None):
             resp = session.get(url, timeout=DEFAULT_TIMEOUT, stream=stream, headers=headers,
                                allow_redirects=False)
         except requests.exceptions.SSLError as exc:
-            _marcar_pedido(ritmo)
+            _marcar_pedido(session, url)
             dica = ("" if getattr(session, "hemeroteca_truststore", True)
                     else " (instale `truststore`, Python 3.10+: o certificado da BN nao e "
                          "validado pelo pacote de certificados do Python)")
             raise HemerotecaError("erro TLS ao contactar %s: %s%s" % (url, exc, dica)) from None
         except requests.exceptions.Timeout:
-            _marcar_pedido(ritmo)
+            _marcar_pedido(session, url)
             ultimo = "tempo esgotado (timeout)"
         except requests.exceptions.RequestException as exc:
-            _marcar_pedido(ritmo)
+            _marcar_pedido(session, url)
             ultimo = "erro de rede: %s" % exc
         else:
-            _marcar_pedido(ritmo)
+            _marcar_pedido(session, url)
+            if not getattr(resp, "url", None):
+                try:
+                    resp.url = url
+                except AttributeError:
+                    pass
             try:
                 session.hemeroteca_pedidos += 1
             except (AttributeError, TypeError):
@@ -540,6 +586,8 @@ def baixar_edicao(session, bib, ano, edicao, destino, delay=DEFAULT_DELAY, force
         ctype = (resp.headers.get("Content-Type") or "").lower()
         if "html" in ctype:
             raise HemerotecaError("a resposta de %s e HTML, nao PDF. Nada foi gravado." % url)
+        clen = resp.headers.get("Content-Length")
+        codificado = bool(resp.headers.get("Content-Encoding"))
 
         pasta = os.path.dirname(destino) or "."
         os.makedirs(pasta, exist_ok=True)
@@ -570,12 +618,27 @@ def baixar_edicao(session, bib, ano, edicao, destino, delay=DEFAULT_DELAY, force
         except requests.exceptions.RequestException as exc:
             raise HemerotecaError("erro de rede a meio de %s: %s. Nada foi gravado no destino."
                                   % (url, exc)) from None
+        finally:
+            # O intervalo ate ao proximo pedido conta do FIM da transferencia, nao da
+            # chegada dos cabecalhos (um PDF de 30 MB demora).
+            _marcar_pedido(session, url)
+        if clen is not None and not codificado and clen.strip().isdigit() \
+                and int(clen) != total:
+            # Um PDF incremental cortado depois de uma revisao anterior conserva o
+            # %%EOF dela e pode abrir; o tamanho anunciado apanha o corte.
+            raise HemerotecaError("o PDF de %s veio com %d de %s bytes anunciados. Nada foi "
+                                  "gravado no destino." % (url, total, clen.strip()))
         if total < len(PDF_MAGIC) or not inicio.startswith(PDF_MAGIC):
             raise HemerotecaError("a resposta de %s veio vazia ou nao e um PDF. Nada foi "
                                   "gravado no destino." % url)
         if not _pdf_integro(parcial):
             raise HemerotecaError("o PDF de %s chegou incompleto ou nao abre (%d bytes). "
                                   "Nada foi gravado no destino." % (url, total))
+        if force and os.path.lexists(destino) and _importar_fitz() is None:
+            raise HemerotecaError("sem o PyMuPDF o PDF so e conferido pelas marcas %%PDF- e "
+                                  "%%%%EOF, e isso nao basta para substituir '%s' com --force; "
+                                  "instale-o (pip install -r scripts/requirements-hemeroteca.txt)"
+                                  % destino)
         try:
             _publicar(parcial, destino, force)
         except FileExistsError:
@@ -769,7 +832,7 @@ def extrair_pagina(caminho_pdf, pagina, pasta, termo=None, largura_png=1700,
     alvos = [base + ".pdf", base + ".png", base + ".txt"]
     # So os recortes desta extracao (nome exato _recorteN.png): o glob largo pegava
     # tambem ficheiros alheios com o mesmo comeco de nome.
-    padrao_recorte = re.compile(re.escape(os.path.basename(base)) + r"_recorte(\d+)\.png$")
+    padrao_recorte = re.compile(re.escape(os.path.basename(base)) + r"_recorte[1-9]\d{0,2}\.png$")
     recortes_velhos = sorted(c for c in glob.glob(glob.escape(base) + "_recorte*.png")
                              if padrao_recorte.match(os.path.basename(c)))
     existentes = [a for a in alvos if os.path.exists(a)] + recortes_velhos
@@ -822,7 +885,14 @@ def extrair_pagina(caminho_pdf, pagina, pasta, termo=None, largura_png=1700,
                     pg.get_pixmap(matrix=fitz.Matrix(z, z), clip=clip).save(temporario(saida))
         gravados = []
         for final, tmp in list(temporarios.items()):
-            os.replace(tmp, final)
+            try:
+                _publicar(tmp, final, force)
+            except FileExistsError:
+                raise HemerotecaError("'%s' apareceu durante a extracao; nada mais foi "
+                                      "gravado%s" % (final, _ja_gravados(gravados))) from None
+            except OSError as exc:
+                raise HemerotecaError("erro ao gravar '%s': %s%s"
+                                      % (final, exc, _ja_gravados(gravados))) from None
             del temporarios[final]
             gravados.append(final)
     except OSError as exc:
@@ -835,8 +905,12 @@ def extrair_pagina(caminho_pdf, pagina, pasta, termo=None, largura_png=1700,
                 pass
     # Os recortes da extracao anterior que a nova nao repos (menos ocorrencias agora)
     # saem so depois de tudo gravado: senao o "recortes=1" contradizia os ficheiros.
+    # Comparacao por caminho normalizado: no Windows, "saida/" + nome e o que o glob
+    # devolve ("saida\\nome") sao o mesmo ficheiro escrito de dois jeitos, e o recorte
+    # recem-gravado era apagado.
+    publicados = {_mesmo_caminho(g) for g in gravados}
     for velho in recortes_velhos:
-        if velho not in gravados:
+        if _mesmo_caminho(velho) not in publicados:
             try:
                 os.remove(velho)
             except OSError as exc:
@@ -844,6 +918,17 @@ def extrair_pagina(caminho_pdf, pagina, pasta, termo=None, largura_png=1700,
     recortes = min(ocorrencias, max_recortes)
     return {"gravados": gravados, "ocorrencias": ocorrencias, "recortes": recortes,
             "truncado": ocorrencias > recortes}
+
+
+def _mesmo_caminho(caminho):
+    return os.path.normcase(os.path.abspath(caminho))
+
+
+def _ja_gravados(gravados):
+    if not gravados:
+        return ""
+    return ("; ja tinham sido gravados %s: refaca a extracao com --force para um conjunto "
+            "coerente" % ", ".join(os.path.basename(g) for g in gravados))
 
 
 def medir_dpi(caminho_pdf, pagina=None):
@@ -901,9 +986,11 @@ def _termo_em_texto_simples(termo):
     o erro ficava escondido.
     """
     t = str(termo).strip()
-    if "%" in t or (len(t) >= 2 and t[0] == t[-1] and t[0] in "\"'"):
-        raise HemerotecaError("passe o termo em texto simples, sem %%20 nem aspas (o script "
-                              "ja envia a frase exata): %r" % termo)
+    aspas = '"\u201c\u201d\u201e\u00ab\u00bb'
+    if (re.search(r"%[0-9A-Fa-f]{2}", t) or any(c in t for c in aspas)
+            or (len(t) >= 2 and t[0] == t[-1] == "'")):
+        raise HemerotecaError("passe o termo em texto simples, sem codificacao (%%20) nem aspas "
+                              "(o script ja envia a frase exata): %r" % termo)
     return termo
 
 

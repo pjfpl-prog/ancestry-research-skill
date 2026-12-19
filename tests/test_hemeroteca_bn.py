@@ -22,10 +22,9 @@ import requests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import hemeroteca_bn as hb  # noqa: E402
 
-try:
-    import fitz
-except ImportError:  # pragma: no cover - so os testes de PDF dependem dele
-    fitz = None
+# Pelo mesmo caminho do script (nome `pymupdf`, sem o aviso de obsolescencia do
+# `fitz`); None sem PyMuPDF, e so os testes de PDF dependem dele.
+fitz = hb._importar_fitz()
 
 precisa_fitz = pytest.mark.skipif(fitz is None, reason="PyMuPDF nao instalado")
 
@@ -745,13 +744,17 @@ def test_4_3_pausa_vale_de_uma_execucao_para_a_seguinte(relogio, monkeypatch, ca
         assert hb.main(["edicoes", "103730_05", "Rui Barbosa", "--delay", "8"]) == 0
     assert sum(len(s.chamadas) for s in sessoes) == 3
     assert relogio == [8.0, 8.0], "a segunda e a terceira execucao esperam a sua vez"
+    # A hora fica no disco (e por usuario), nao na memoria do processo.
+    marca = Path(hb._ficheiro_ritmo(hb.LISTA_URL))
+    assert marca.is_file() and float(marca.read_text(encoding="ascii")) == 1_700_000_000.0
+    assert hb._usuario() in marca.name
+    assert not list(marca.parent.glob(".ritmo.*.tmp")), "temporario de marca nao fica"
 
 
 def test_4_3_pausa_desconta_o_tempo_que_ja_passou(relogio, monkeypatch, ritmo_isolado):
     url = "https://memoria.bn.gov.br/x"
     agora = 1_700_000_000.0
-    (ritmo_isolado / "hemeroteca-bn-ritmo-memoria.bn.gov.br.txt").write_text(
-        "%.3f" % (agora - 3.0), encoding="ascii")
+    Path(hb._ficheiro_ritmo(url)).write_text("%.3f" % (agora - 3.0), encoding="ascii")
     hb._get(_SessaoFalsa([_Resp(200, b"a")]), url, delay=4.0)
     assert relogio == [1.0], "faltava 1 s para completar os 4 s desde o ultimo pedido"
 
@@ -772,9 +775,22 @@ def test_4_4_retry_after_longo_para_em_vez_de_dormir(valor, relogio):
 
 
 def test_4_4_cada_espera_aparece_no_stderr(relogio, capsys):
-    s = _SessaoFalsa([_Resp(429, b"", headers={"Retry-After": "7"}), _Resp(200, b"ok")])
+    s = _SessaoFalsa([_Resp(429, b"", headers={"Retry-After": "7"}), _Resp(503, b""),
+                      _Resp(200, b"ok")])
     hb._get(s, "https://x/", delay=1.0)
-    assert "HTTP 429" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "HTTP 429" in err and "em 7 s" in err
+    assert "HTTP 503" in err, "cada espera, nao so a primeira"
+
+
+def test_4_4_prazo_longo_do_servidor_vale_para_a_execucao_seguinte(relogio):
+    r429 = _Resp(429, b"", headers={"Retry-After": "86400"})
+    with pytest.raises(hb.HemerotecaError):
+        hb._get(_SessaoFalsa([r429]), "https://memoria.bn.gov.br/a", delay=0)
+    nova = _SessaoFalsa([_Resp(200, b"ok")])
+    with pytest.raises(hb.HemerotecaError) as e:
+        hb._get(nova, "https://memoria.bn.gov.br/b", delay=0)
+    assert "retome depois" in str(e.value) and nova.chamadas == [], "nenhum pedido"
 
 
 @pytest.mark.parametrize("valor", ["nan", "inf", "-1", "61"])
@@ -803,7 +819,14 @@ def test_4_5_baixar_para_uma_pasta_e_erro_antes_de_pedir(monkeypatch, tmp_path):
     assert "pasta" in str(e.value)
 
 
-@pytest.mark.parametrize("termo", ["Maria%20Souza", '"Maria Souza"', "'Maria Souza'"])
+def test_4_6_termo_com_percentagem_legitima_passa(monkeypatch):
+    monkeypatch.setattr(hb, "_get", lambda *a, **k: _resp_lista())
+    monkeypatch.setattr(hb, "_sessao", lambda: None)
+    assert hb.main(["edicoes", "103730_05", "juros de 5%", "--delay", "0"]) == 0
+
+
+@pytest.mark.parametrize("termo", ["Maria%20Souza", '"Maria Souza"', "'Maria Souza'",
+                                   "\u201cMaria Souza\u201d", 'Maria "Souza"'])
 def test_4_6_termo_codificado_ou_entre_aspas_e_recusado_sem_pedido(termo, monkeypatch, capsys):
     def nao_pedir(*a, **k):
         pytest.fail("nao deve contactar a rede")
@@ -869,13 +892,13 @@ def test_a18_force_com_pagina_invalida_preserva_os_recortes(tmp_path):
     pdf = pdf_de_teste(tmp_path, [["Souza um", "Souza dois"]])
     saida = tmp_path / "s"
     hb.extrair_pagina(pdf, 1, str(saida), termo="Souza")
-    antes = sorted(p.name for p in saida.iterdir())
+    antes = {p.name: p.read_bytes() for p in saida.iterdir()}
     # O mesmo PDF (mesmo nome, logo os mesmos recortes) agora corrompido: o caminho
     # antigo apagava os recortes ANTES de abrir o PDF e so depois falhava.
     Path(pdf).write_bytes(b"nao e pdf")
     with pytest.raises(hb.HemerotecaError):
         hb.extrair_pagina(pdf, 1, str(saida), termo="Souza", force=True)
-    assert sorted(p.name for p in saida.iterdir()) == antes, "nada apagado, nada a mais"
+    assert {p.name: p.read_bytes() for p in saida.iterdir()} == antes, "bytes intactos"
 
 
 @precisa_fitz
@@ -888,3 +911,92 @@ def test_a18_ficheiro_alheio_com_nome_parecido_nao_e_apagado(tmp_path):
     hb.extrair_pagina(pdf, 1, str(saida), termo="dois", force=True)
     assert alheio.read_bytes() == b"do usuario"
     assert sorted(p.name for p in saida.glob("*_recorte?.png")) == ["teste_p01_recorte1.png"]
+
+
+
+@precisa_fitz
+def test_a18_pasta_com_barra_normal_nao_apaga_o_recorte_recem_gravado(tmp_path):
+    # No Windows, "saida/" + nome e o caminho que o glob devolve ("saida\\nome") sao o
+    # mesmo ficheiro escrito de dois jeitos; o recorte novo era apagado logo depois.
+    pdf = pdf_de_teste(tmp_path, [["Souza um", "Souza dois", "Souza tres"]])
+    pasta = tmp_path.as_posix() + "/saida/"
+    hb.extrair_pagina(pdf, 1, pasta, termo="Souza")
+    r = hb.extrair_pagina(pdf, 1, pasta, termo="dois", force=True)
+    nomes = sorted(p.name for p in (tmp_path / "saida").glob("*_recorte*.png"))
+    assert r["recortes"] == 1 and nomes == ["teste_p01_recorte1.png"]
+
+
+@precisa_fitz
+def test_a18_falha_no_meio_da_publicacao_diz_o_que_ja_foi_gravado(tmp_path, monkeypatch):
+    pdf = pdf_de_teste(tmp_path, [["Souza um", "Souza dois"]])
+    saida = tmp_path / "s"
+    hb.extrair_pagina(pdf, 1, str(saida), termo="Souza")
+    recortes_antes = {p.name: p.read_bytes() for p in saida.glob("*_recorte*.png")}
+    real = hb._publicar
+    chamadas = []
+
+    def falha_na_terceira(tmp, final, force):
+        chamadas.append(final)
+        if len(chamadas) == 3:
+            raise OSError(28, "No space left on device")
+        return real(tmp, final, force)
+    monkeypatch.setattr(hb, "_publicar", falha_na_terceira)
+    with pytest.raises(hb.HemerotecaError) as e:
+        hb.extrair_pagina(pdf, 1, str(saida), termo="Souza", force=True)
+    assert "ja tinham sido gravados" in str(e.value)
+    assert {p.name: p.read_bytes() for p in saida.glob("*_recorte*.png")} == recortes_antes
+    assert not list(saida.glob(".hb-extrair-*")), "nenhum temporario fica"
+
+
+@precisa_fitz
+def test_a18_so_recortes_com_numero_do_script_sao_apagados(tmp_path):
+    pdf = pdf_de_teste(tmp_path, [["Souza um", "Souza dois"]])
+    saida = tmp_path / "s"
+    hb.extrair_pagina(pdf, 1, str(saida), termo="Souza")
+    alheios = [saida / "teste_p01_recorte0.png", saida / "teste_p01_recorte007.png"]
+    for a in alheios:
+        a.write_bytes(b"do usuario")
+    hb.extrair_pagina(pdf, 1, str(saida), termo="dois", force=True)
+    assert all(a.read_bytes() == b"do usuario" for a in alheios)
+
+
+@precisa_fitz
+def test_a21_pdf_menor_que_o_content_length_nao_e_gravado(monkeypatch, tmp_path):
+    corpo = pdf_bytes()
+    resp = _Resp(200, corpo, "application/pdf", headers={"Content-Length": str(len(corpo) + 99)})
+    with pytest.raises(hb.HemerotecaError) as e:
+        _baixar(monkeypatch, tmp_path, resp)
+    assert "anunciados" in str(e.value) and list(tmp_path.iterdir()) == []
+
+
+@precisa_fitz
+def test_sem_pymupdf_o_force_nao_substitui_um_pdf_existente(monkeypatch, tmp_path):
+    corpo = pdf_bytes()
+    destino = tmp_path / "ed.pdf"
+    destino.write_bytes(b"o bom")
+    monkeypatch.setattr(hb, "_importar_fitz", lambda: None)
+    with pytest.raises(hb.HemerotecaError) as e:
+        _baixar(monkeypatch, tmp_path, _Resp(200, corpo, "application/pdf"), force=True)
+    assert "PyMuPDF" in str(e.value) and destino.read_bytes() == b"o bom"
+
+
+@precisa_fitz
+def test_fora_do_windows_a_reserva_exclusiva_apanha_quem_chega_antes(monkeypatch, tmp_path):
+    destino = tmp_path / "ed.pdf"
+    import os as _os
+    real_open = _os.open
+
+    def sem_link(origem, alvo):
+        raise PermissionError("sem hard link")
+
+    def open_com_corrida(caminho, flags, *a, **k):
+        if _os.fspath(caminho) == str(destino) and not destino.exists():
+            destino.write_bytes(b"de outro processo")
+        return real_open(caminho, flags, *a, **k)
+    monkeypatch.setattr(hb, "_PUBLICAR_COM_RENAME", False)
+    monkeypatch.setattr(hb.os, "link", sem_link)
+    monkeypatch.setattr(hb.os, "open", open_com_corrida)
+    with pytest.raises(hb.HemerotecaError) as e:
+        _baixar(monkeypatch, tmp_path, _Resp(200, pdf_bytes(), "application/pdf"))
+    assert "passou a existir" in str(e.value)
+    assert destino.read_bytes() == b"de outro processo" and _sem_restos(tmp_path)

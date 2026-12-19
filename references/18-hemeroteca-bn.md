@@ -49,7 +49,7 @@ Duas coisas que mudam a estratégia:
 2. **Listar** (a frio): por título, as edições com ocorrência,
    `python scripts/hemeroteca_bn.py edicoes <BIB> "TERMO" --json`. O termo vai em texto simples
    (`"Maria Souza"`), sem aspas dentro nem `%20`: o script envia `%22Maria%20Souza%22` e recusa
-   termo já codificado ou entre aspas, que buscaria outra coisa e devolveria lista vazia.
+   termo já codificado ou entre aspas, que buscaria outra coisa (lista vazia ou diferente).
 3. **Coletar**: baixar a edição em PDF, achar a página pelo texto OCR, extrair a página (PDF
    isolado, PNG, texto, recorte) e registrar numa tabela: termo, título, ano, edição, página, URL
    de origem, sha256 do arquivo inteiro, status. **A edição inteira é o original recebido**;
@@ -83,17 +83,21 @@ acesso funcionando:
 
 - **Um pedido por vez por servidor.** O script não paraleliza dentro de um processo, e a pausa vale
   também de uma execução para a seguinte: ele guarda a hora do último pedido a cada servidor na
-  pasta temporária do sistema, e a próxima execução espera a sua vez. Isso **não** coordena
+  pasta temporária do sistema (um ficheiro por servidor e por usuário), e a próxima execução
+  espera a sua vez. A gravação é de melhor esforço: se a pasta não aceitar, vale só a pausa
+  dentro da execução. Isso **não** coordena
   processos que correm ao mesmo tempo: se vários scripts seus coletam juntos, a carga que o
   servidor sente é a soma. Não os lance em paralelo.
 - **Intervalo entre pedidos, sorteado.** A razão é não sobrecarregar um serviço público. O
-  intervalo nunca fica abaixo de `--delay`, e o sorteio espalha os pedidos no tempo, para que
+  intervalo, contado do fim do pedido anterior, fica acima de `--delay` (salvo o caso de melhor
+  esforço acima), e o sorteio espalha os pedidos no tempo, para que
   várias coletas com o mesmo `--delay` não cheguem ao servidor no mesmo instante. O script sorteia
   entre `--delay` e o dobro; para coleta longa, suba a base para 6 a 8 segundos e acrescente uma
   pausa longa a cada dezena de pedidos. Declare antes de começar quantas edições vai pedir, e **pare** se o
   servidor responder 429 ou 5xx repetidos: isso é o servidor a pedir para parar, não um obstáculo.
-  O script respeita `Retry-After` de até 120 s e mostra cada espera; se o servidor pedir mais que
-  isso, ele para e diz.
+  O script respeita `Retry-After` de até 120 s e mostra no stderr cada espera por 429 ou 5xx (a
+  pausa sorteada entre pedidos é silenciosa). Se o servidor pedir mais que isso, ele para, diz, e
+  guarda o prazo: a execução seguinte também recusa pedir antes da hora.
 - **Identifique-se com honestidade.** O script se apresenta como `hemeroteca-bn-cli/1.0`, com o
   endereço do projeto, e não declara origem que não visitou (não manda `Referer`; ver §6.3). Não
   troque por um User-Agent de navegador para passar: se a BN recusar a identificação, registre o
@@ -166,6 +170,8 @@ Para manuscrito (certidão, termo, despacho), OCR nenhum resolve: ver
 - 404 no PDF lido como "edição não existe" → alguns títulos não têm PDF estático (§6.3).
 - `requests` do Python falhando com `CERTIFICATE_VERIFY_FAILED` → `truststore` (§6.4).
 - Nome quebrado pelo OCR → buscar também com uma palavra só (`--alternativa`).
+- Apóstrofo some na busca dentro do PDF: "Sant'Anna" e "Sant’Anna" viram `santanna`. Por isso
+  procurar só "Anna" não acha "Sant'Anna"; procure o nome inteiro.
 - Texto do PDF desalinhado da imagem → pendência, não achado.
 - Página gigante estourando o MuPDF → extrair a imagem embutida.
 - "Não achei" tratado como "não existe": só é ausência quando você diz onde procurou, com que
@@ -235,8 +241,10 @@ https://hemeroteca-pdf.bn.gov.br/<BIB_SEM_SUFIXO>/per<BIB_SEM_SUFIXO>_<ANO>_<EDI
   O `bib` vai **sem** o sufixo de década; a edição vai **com** o prefixo de letra, quando houver.
 - Tamanho de 5 a 30 MB; traz a **camada de texto do OCR** e a imagem embutida por página. Medido
   numa edição de 1921: 6 páginas, imagem de 2.940 px de largura, ~120 dpi. O script só publica o
-  ficheiro no destino depois de conferir `%PDF-` no início, `%%EOF` no fim e, se o PyMuPDF estiver
-  instalado, a abertura; download truncado ou página de erro não chegam ao destino.
+  ficheiro no destino depois de conferir `%PDF-` no início, o tamanho contra o `Content-Length`
+  (quando vem com valor numérico e sem `Content-Encoding`), `%%EOF` no fim e, se o PyMuPDF estiver
+  instalado, a abertura. Isso barra a página de erro e o corte comum; sem o PyMuPDF a conferência
+  é só das marcas, e por isso o `--force` não substitui um PDF existente sem ele.
 - **Pedido.** Só HTTP 200 é gravado (um 206, parcial, não), sem seguir redirecionamento. Sem
   `Referer`: medido em 18/12/2026, com o User-Agent do script, o servidor respondeu igual com e
   sem ele (206 e `%PDF-1.4` nos primeiros 2.048 bytes, um pedido por caso).
