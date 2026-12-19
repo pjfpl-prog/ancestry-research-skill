@@ -41,9 +41,11 @@ export const meta = {
  * -------------------------------------------------------------------------
  */
 
-const VERSAO = 1
+const VERSAO = 2
 const FASES = ['Listar', 'Baixar', 'Ler', 'Consolidar']
 const ESTADOS_DOWNLOAD = ['ok', 'cache', 'falhou', 'pendente']
+// Codigo de saida que o download-lote produz para cada parada (null = sem parada).
+const CODIGO_DA_PARADA = { orcamento: 11, servidor: 12, erro: 1, interrompido: 130 }
 const ESTADOS_PAGINA = ['lida', 'sem_assento', 'ilegivel', 'precisa_realce', 'falha_arquivo']
 const PYTHONS = ['python', 'python3', 'py']
 // Espacos que JS String.prototype.trim remove; escritos a mao para o irmao
@@ -70,13 +72,14 @@ const ESQUEMAS = {
   lista: {
     type: 'object',
     properties: {
+      guid: TEXTO,
       fromIndex: INTEIRO,
       total: INTEIRO,
       returned: INTEIRO,
       ids: { type: 'array', items: TEXTO },
       conferencia: TEXTO,
     },
-    required: ['fromIndex', 'total', 'returned', 'ids', 'conferencia'],
+    required: ['guid', 'fromIndex', 'total', 'returned', 'ids', 'conferencia'],
   },
   retornoDownload: {
     type: 'object',
@@ -88,16 +91,23 @@ const ESQUEMAS = {
       sinalServidor: TEXTO_OU_NULO,
       erro: TEXTO_OU_NULO,
       codigo: INTEIRO,
+      tipo: TEXTO,
       itens: {
         type: 'array',
         items: {
           type: 'object',
-          properties: { id: TEXTO, estado: { type: 'string', enum: ESTADOS_DOWNLOAD } },
-          required: ['id', 'estado'],
+          properties: {
+            id: TEXTO,
+            estado: { type: 'string', enum: ESTADOS_DOWNLOAD },
+            tentativas: INTEIRO,
+            erro: TEXTO_OU_NULO,
+          },
+          required: ['id', 'estado', 'tentativas'],
         },
       },
     },
-    required: ['pedidos', 'parada', 'sinalServidor', 'codigo', 'itens'],
+    required: ['versao', 'tipo', 'pedidos', 'orcamento', 'parada', 'sinalServidor', 'codigo',
+      'itens'],
   },
   retornoLeitor: {
     type: 'object',
@@ -153,7 +163,7 @@ const ESQUEMAS = {
     type: 'object',
     properties: {
       versao: INTEIRO,
-      guid: TEXTO_OU_NULO,
+      guid: TEXTO,
       janela: { type: 'object' },
       orcamento: { type: 'object' },
       parada: { type: ['object', 'null'] },
@@ -163,9 +173,10 @@ const ESQUEMAS = {
       paginas: { type: 'array' },
       problemas: { type: 'array', items: TEXTO },
       proximoInicio: { type: ['integer', 'null'] },
+      pendencias: { type: 'array' },
     },
-    required: ['versao', 'janela', 'orcamento', 'parada', 'lotes', 'cobertura',
-      'candidatos', 'paginas', 'problemas', 'proximoInicio'],
+    required: ['versao', 'guid', 'janela', 'orcamento', 'parada', 'lotes', 'cobertura',
+      'candidatos', 'paginas', 'problemas', 'proximoInicio', 'pendencias'],
   },
 }
 
@@ -266,8 +277,10 @@ function textoAlvo(v, nome, obrigatorio) {
     if (obrigatorio) falha('alvo.' + nome + ' e obrigatorio')
     return null
   }
-  if (typeof v !== 'string' || v.length > 120 || (obrigatorio && v.length < 1) ||
-    !semControle(v)) {
+  // Comprimento em code points, como o len() do Python: em unidades UTF-16 um
+  // caractere fora do plano basico contava 2 e os dois maestros divergiam.
+  if (typeof v !== 'string' || Array.from(v).length > 120 ||
+    (obrigatorio && norm(v) === '') || !semControle(v)) {
     falha('alvo.' + nome + ' invalido')
   }
   return v
@@ -294,15 +307,22 @@ function validarAlvo(alvo) {
 function validarArgs(args) {
   if (!ehObjeto(args)) falha('args tem de ser objeto')
   const temLista = args.lista !== undefined && args.lista !== null
-  const temGuid = args.guid !== undefined && args.guid !== null
-  if (!temLista && !temGuid) falha('args precisa de guid ou de lista')
-  const guid = temGuid ? guidValido(args.guid) : null
+  // O guid e sempre obrigatorio: e a intencao do operador. Com so a lista, uma lista
+  // integra do livro B passava quando o operador queria pesquisar o livro A.
+  if (args.guid === undefined || args.guid === null) {
+    falha('args precisa de guid (o livro que se quer varrer)')
+  }
+  const guid = guidValido(args.guid)
   let inicio
   let quantos
   if (temLista) {
     if (!ehObjeto(args.lista) || !Array.isArray(args.lista.ids)) {
       falha('args.lista tem de ser o objeto de images --json')
     }
+    if (args.lista.guid === undefined || args.lista.guid === null) {
+      falha('lista sem guid: gere-a com o digitarq.py atual (images --json)')
+    }
+    if (guidValido(args.lista.guid) !== guid) falha('guid difere do guid da lista')
     inicio = inteiro(args.lista.fromIndex, 'lista.fromIndex', 0, Number.MAX_SAFE_INTEGER)
     quantos = inteiro(args.lista.ids.length, 'lista.ids', 0, 500)
     if (args.inicio !== undefined && args.inicio !== inicio) falha('inicio difere da lista')
@@ -338,11 +358,11 @@ function validarArgs(args) {
   }
 }
 
-/** FNV-1a de 32 bits sobre os ids unidos por virgula (igual ao digitarq.py). */
-function conferenciaIds(ids) {
-  const s = ids.join(',')
+/** FNV-1a de 32 bits sobre um texto ASCII (igual ao digitarq.py). */
+function fnv1a32(s) {
   let h = 0x811c9dc5
   for (let i = 0; i < s.length; i++) {
+    if (s.charCodeAt(i) > 0x7f) falha('conferencia so de texto ASCII')
     h ^= s.charCodeAt(i)
     h = Math.imul(h, 16777619) >>> 0
   }
@@ -350,11 +370,24 @@ function conferenciaIds(ids) {
 }
 
 /**
+ * Conferencia da lista (igual ao digitarq.py): FNV-1a de "GUID|inicio|total|ids".
+ * Prende a lista ao livro, a janela e ao total, e nao so aos ids.
+ */
+function conferenciaLista(guid, inicio, total, ids) {
+  return fnv1a32(guid + '|' + inicio + '|' + total + '|' + ids.join(','))
+}
+
+/**
  * Confere a lista que um agente (ou o operador) copiou de images --json. A
- * conferencia FNV apanha um digito trocado, que contagem e unicidade nao apanham.
+ * conferencia FNV apanha um digito trocado, que contagem e unicidade nao apanham,
+ * e tambem a lista de outro livro ou um total alterado.
  */
 function validarLista(obj, cfg) {
   if (!ehObjeto(obj)) falha('lista tem de ser objeto')
+  if (obj.guid === undefined || obj.guid === null) {
+    falha('lista sem guid: gere-a com o digitarq.py atual (images --json)')
+  }
+  if (obj.guid !== cfg.guid) falha('lista e de outro livro: guid difere do pedido')
   const inicio = inteiro(obj.fromIndex, 'lista.fromIndex', 0, Number.MAX_SAFE_INTEGER)
   if (inicio !== cfg.inicio) falha('lista.fromIndex difere do inicio pedido')
   const total = inteiro(obj.total, 'lista.total', 0, Number.MAX_SAFE_INTEGER)
@@ -363,13 +396,20 @@ function validarLista(obj, cfg) {
   if (inteiro(obj.returned, 'lista.returned', 0, 500) !== ids.length) {
     falha('lista.returned difere do numero de ids')
   }
+  // Lista vazia nunca e varredura: ou a listagem falhou (o agente devolve a lista
+  // vazia quando nao ha JSON), ou a janela esta fora do livro, ou o livro nao tem
+  // imagens. Aceita-la dava coberturaCompleta sem nada lido.
+  if (ids.length === 0) {
+    falha('lista vazia: a listagem falhou ou a janela esta fora do livro (inicio ' + inicio +
+      ', total ' + total + ')')
+  }
   const esperado = Math.min(cfg.quantos, Math.max(0, total - inicio))
   if (ids.length !== esperado) {
     falha('lista com ' + ids.length + ' ids; esperados ' + esperado)
   }
   if (new Set(ids).size !== ids.length) falha('lista com id repetido')
-  if (obj.conferencia !== conferenciaIds(ids)) {
-    falha('conferencia da lista nao bate: algum id foi copiado errado')
+  if (obj.conferencia !== conferenciaLista(cfg.guid, inicio, total, ids)) {
+    falha('conferencia da lista nao bate: algum valor foi copiado errado')
   }
   return { inicio, total, ids, conferencia: obj.conferencia }
 }
@@ -410,9 +450,9 @@ function montarInstrucaoListagem(cfg) {
     cmd,
     '',
     'O comando imprime um objeto JSON. Devolva desse objeto, sem alterar nenhum valor, os',
-    'campos fromIndex, total, returned, ids e conferencia. Devolva-os mesmo que o codigo de',
-    'saida seja diferente de zero. Se nao houver JSON, devolva fromIndex ' + cfg.inicio +
-      ', total 0, returned 0, ids vazio e conferencia vazia.',
+    'campos guid, fromIndex, total, returned, ids e conferencia. Devolva-os mesmo que o',
+    'codigo de saida seja diferente de zero. Se nao houver JSON, devolva guid "' + cfg.guid +
+      '", fromIndex ' + cfg.inicio + ', total 0, returned 0, ids vazio e conferencia vazia.',
   ].join('\n')
 }
 
@@ -429,9 +469,10 @@ function montarInstrucaoDownload(cfg, ids, concedido) {
     '',
     'O programa faz sozinho a pausa entre pedidos, o orcamento e a validacao das imagens:',
     'nao acrescente pausas nem baixe nada por outro meio. Ele imprime um unico objeto JSON',
-    'no stdout. Devolva esse objeto tal como saiu, mesmo que o codigo de saida seja diferente',
-    'de zero (10, 11 e 12 sao desfechos previstos). Se nao houver JSON, devolva pedidos ' +
-      concedido + ', itens vazio, parada "erro", sinalServidor null e codigo 1.',
+    'no stdout. Devolva esse objeto tal como saiu, com id, estado e tentativas de cada item,',
+    'mesmo que o codigo de saida seja diferente de zero (10, 11 e 12 sao desfechos',
+    'previstos). Se nao houver JSON, devolva pedidos ' + concedido +
+      ', itens vazio, parada "erro", sinalServidor null e codigo 1.',
   ].join('\n')
 }
 
@@ -482,42 +523,100 @@ function tentarId(v) {
 }
 
 /**
- * Retorno do baixador. Invalido (nao e objeto, pedidos fora de 0..concedido,
- * item fora do lote, estado desconhecido, id faltando ou repetido) da
- * valido=false e debito igual a concessao inteira: assim a soma nunca passa do
- * teto da rodada, e o maestro nao despacha mais downloads.
+ * Retorno do baixador. Invalido da valido=false e debito igual a concessao
+ * inteira: assim a soma nunca passa do teto da rodada, e o maestro nao despacha
+ * mais downloads. Invalido e o que o programa nao produz: nao e objeto; versao,
+ * tipo ou orcamento que nao sao os do pedido; pedidos fora de 0..concedido ou
+ * diferente da soma das tentativas; item fora do lote, repetido ou faltando;
+ * item ok sem tentativa ou cache com tentativa; codigo que nao corresponde a
+ * parada (0 e 10 sem parada; 11 orcamento, 12 servidor, 1 erro, 130
+ * interrompido); codigo 0 com falha ou pendente; 10 sem falha ou com pendente;
+ * pendente sem parada. Isto apanha um JSON incoerente (um agente que relatasse
+ * "0 pedidos" com tudo baixado deixava de debitar); nao prova que um JSON
+ * coerente foi copiado fielmente.
+ *
+ * `fatal` traz a parada que encerra a rodada sem ser sinal do servidor:
+ * "interrompido" ou "erro" (disco cheio no meio do lote, por exemplo).
+ * `orcamentoEsgotado` marca a parada no orcamento do proprio lote.
  */
+/** Corta em `n` code points (o Python corta assim; slice cortaria unidades UTF-16). */
+function cortar(s, n) {
+  const cp = Array.from(s)
+  return cp.length > n ? cp.slice(0, n).join('') : s
+}
+
 function validarRetornoDownload(ret, idsLote, concedido) {
+  const erroDoPrograma = ehObjeto(ret) && typeof ret.erro === 'string' && ret.erro !== ''
+    ? ret.erro : null
+  const erros = Object.create(null)
+  for (const id of idsLote) erros[id] = 'retorno do baixador invalido'
   const invalido = {
-    ok: [], falhou: idsLote.slice(), pendente: [], pedidos: concedido, sinal: null, valido: false,
+    ok: [], falhou: idsLote.slice(), pendente: [], pedidos: concedido, sinal: null,
+    fatal: null, orcamentoEsgotado: false, erro: erroDoPrograma, erros, valido: false,
   }
   if (!ehObjeto(ret)) return invalido
+  if (ret.versao !== 1 || ret.tipo !== 'alta' || ret.orcamento !== concedido) return invalido
+  if (!('parada' in ret) || !('sinalServidor' in ret)) return invalido
+  const parada = ret.parada
+  // Texto e chave propria do mapa: um vetor ["erro"] virava "erro" na consulta e
+  // escapava da parada fatal; um objeto com toString estranho lancava.
+  if (parada !== null && (typeof parada !== 'string' ||
+    !Object.prototype.hasOwnProperty.call(CODIGO_DA_PARADA, parada))) return invalido
+  const codigoEsperado = parada === null ? null : CODIGO_DA_PARADA[parada]
+  if (parada === null ? (ret.codigo !== 0 && ret.codigo !== 10) : ret.codigo !== codigoEsperado) {
+    return invalido
+  }
   const ped = ret.pedidos
   if (typeof ped !== 'number' || !Number.isSafeInteger(ped) || ped < 0 || ped > concedido) {
     return invalido
   }
   if (!Array.isArray(ret.itens)) return invalido
-  const estadoDe = {}
+  const estadoDe = Object.create(null)
+  const errosItem = Object.create(null)
+  let somaTentativas = 0
   for (const item of ret.itens) {
     if (!ehObjeto(item)) return invalido
     const id = tentarId(item.id)
     if (id === null || idsLote.indexOf(id) < 0 || estadoDe[id] !== undefined) return invalido
     if (ESTADOS_DOWNLOAD.indexOf(item.estado) < 0) return invalido
+    const tent = item.tentativas
+    if (typeof tent !== 'number' || !Number.isSafeInteger(tent) || tent < 0 || tent > 3) {
+      return invalido
+    }
+    if (item.estado === 'ok' && tent < 1) return invalido
+    if (item.estado === 'cache' && tent !== 0) return invalido
+    somaTentativas += tent
     estadoDe[id] = item.estado
+    if (item.estado === 'falhou') {
+      errosItem[id] = typeof item.erro === 'string' && item.erro !== ''
+        ? cortar(item.erro, 300) : 'falhou'
+    }
   }
   if (Object.keys(estadoDe).length !== idsLote.length) return invalido
+  if (somaTentativas !== ped) return invalido
+  const temFalha = idsLote.some((id) => estadoDe[id] === 'falhou')
+  const temPendente = idsLote.some((id) => estadoDe[id] === 'pendente')
+  if (temPendente && parada === null) return invalido
+  if (ret.codigo === 0 && (temFalha || temPendente)) return invalido
+  if (ret.codigo === 10 && (!temFalha || temPendente)) return invalido
+  // O programa so para no orcamento quando gastou a concessao inteira.
+  if (parada === 'orcamento' && ped !== concedido) return invalido
   const sinalBruto = ret.sinalServidor
   if (sinalBruto !== null && sinalBruto !== undefined && typeof sinalBruto !== 'string') {
     return invalido
   }
   let sinal = sinalBruto ? sinalBruto : null
-  if (!sinal && ret.parada === 'servidor') sinal = 'servidor'
+  if (!sinal && parada === 'servidor') sinal = 'servidor'
   return {
     ok: idsLote.filter((id) => estadoDe[id] === 'ok' || estadoDe[id] === 'cache'),
     falhou: idsLote.filter((id) => estadoDe[id] === 'falhou'),
     pendente: idsLote.filter((id) => estadoDe[id] === 'pendente'),
     pedidos: ped,
     sinal,
+    fatal: parada === 'interrompido' || parada === 'erro' ? parada : null,
+    orcamentoEsgotado: parada === 'orcamento',
+    erro: erroDoPrograma,
+    erros: errosItem,
     valido: true,
   }
 }
@@ -531,7 +630,7 @@ function textos(v) {
 }
 
 function normalizarPessoa(p) {
-  if (!ehObjeto(p) || typeof p.nome !== 'string') return null
+  if (!ehObjeto(p) || typeof p.nome !== 'string' || norm(p.nome) === '') return null
   return {
     nome: p.nome,
     papel: textoOuVazio(p.papel),
@@ -542,8 +641,34 @@ function normalizarPessoa(p) {
   }
 }
 
+// Valores que o leitor pode dar aos juizos (references/06). Fora disso, o juizo
+// fica vazio (desconhecido); a pagina nao e recusada por isso.
+const JUIZOS = {
+  isAlvo: ['sim', 'candidato', 'nao'],
+  isHomonimo: ['sim', 'possivel', 'nao'],
+  confianca: ['alta', 'media', 'baixa'],
+}
+
+/** Juizo normalizado (minusculas, sem acento, aparado) se estiver no conjunto; senao ''. */
+function juizo(v, permitidos) {
+  const n = norm(v)
+  return permitidos.indexOf(n) >= 0 ? n : ''
+}
+
+/** Algum caractere que e letra ou numero (Unicode). Espaco, controle e "[?]" nao contam. */
+function temLetraOuNumero(s) {
+  return /[\p{L}\p{N}]/u.test(s)
+}
+
+/**
+ * Assento normalizado, ou null. Sem transcricao nao ha achado (references/06):
+ * a transcricao tem de ter alguma letra ou numero, e o tipo nao pode ser vazio.
+ */
 function normalizarAssento(a) {
   if (!ehObjeto(a) || !Array.isArray(a.pessoas)) return null
+  if (typeof a.transcricao !== 'string' || !temLetraOuNumero(a.transcricao)) return null
+  if (typeof a.tipoAssento !== 'string' || aparar(a.tipoAssento) === '') return null
+  if (a.pessoas.length < 1) return null
   const pessoas = []
   for (const p of a.pessoas) {
     const n = normalizarPessoa(p)
@@ -554,9 +679,9 @@ function normalizarAssento(a) {
     tipoAssento: textoOuVazio(a.tipoAssento),
     transcricao: textoOuVazio(a.transcricao),
     pessoas,
-    isAlvo: textoOuVazio(a.isAlvo),
-    isHomonimo: textoOuVazio(a.isHomonimo),
-    confianca: textoOuVazio(a.confianca),
+    isAlvo: juizo(a.isAlvo, JUIZOS.isAlvo),
+    isHomonimo: juizo(a.isHomonimo, JUIZOS.isHomonimo),
+    confianca: juizo(a.confianca, JUIZOS.confianca),
     notas: textoOuVazio(a.notas),
   }
 }
@@ -572,6 +697,11 @@ function normalizarPagina(p, id) {
   if (!Array.isArray(assentosBrutos)) return 'pagina ' + id + ': assentos nao e vetor'
   if (p.estado === 'lida' && assentosBrutos.length === 0) {
     return 'pagina ' + id + ': lida sem assentos'
+  }
+  // So pagina lida tem assento: um assento numa pagina sem_assento, ilegivel ou
+  // com falha iria para o ranking como se a pagina tivesse sido lida.
+  if (p.estado !== 'lida' && assentosBrutos.length > 0) {
+    return 'pagina ' + id + ': estado ' + p.estado + ' com assentos'
   }
   const assentos = []
   for (const a of assentosBrutos) {
@@ -592,13 +722,14 @@ function normalizarPagina(p, id) {
 
 /**
  * Retorno do leitor. Nunca lanca. Pagina malformada nao derruba o lote: o id
- * dela fica em semRetorno. Id fora do lote e ignorado e anotado; pagina
- * repetida fica com a primeira. Paginas saem na ordem do lote.
+ * dela fica em semRetorno. Id fora do lote vai para foraDoLote; pagina repetida
+ * vai para semRetorno (nenhuma versao vale). Paginas saem na ordem do lote.
  */
 function validarRetornoLeitor(ret, idsLote) {
   const problemas = []
   const foraDoLote = []
   const porId = {}
+  const repetidas = new Set()
   let brutas = null
   if (!ehObjeto(ret)) problemas.push('retorno do leitor nao e objeto')
   else if (!Array.isArray(ret.paginas)) problemas.push('retorno do leitor sem vetor paginas')
@@ -618,7 +749,11 @@ function validarRetornoLeitor(ret, idsLote) {
       continue
     }
     if (porId[id] !== undefined) {
-      problemas.push('pagina ' + id + ' repetida; ficou a primeira')
+      // Repetida: nenhuma das versoes vale (a segunda podia trazer o achado que a
+      // primeira nao tinha). O id vai para semRetorno e a pagina e relida.
+      if (!repetidas.has(id)) problemas.push('pagina ' + id + ' repetida; vai para semRetorno')
+      repetidas.add(id)
+      porId[id] = null
       continue
     }
     const n = normalizarPagina(p, id)
@@ -691,21 +826,18 @@ const NOTA_HOMONIMO = 'possivel homonimo (nome repetido, naturalidade divergente
  * divergentes. Disciplina em references/00-metodologia.md secao 6.
  */
 function markHomonyms(assentos) {
-  const porNome = {}
-  const ordem = []
+  // Map, e nao {}: num objeto comum o nome "constructor" ou "toString" achava a
+  // propriedade herdada e o .push rebentava a consolidacao no fim da rodada.
+  const porNome = new Map()
   for (const a of assentos) {
     for (const p of a.pessoas) {
       const chave = norm(p.nome)
       if (!chave) continue
-      if (porNome[chave] === undefined) {
-        porNome[chave] = []
-        ordem.push(chave)
-      }
-      porNome[chave].push({ assento: a, pessoa: p })
+      if (!porNome.has(chave)) porNome.set(chave, [])
+      porNome.get(chave).push({ assento: a, pessoa: p })
     }
   }
-  for (const chave of ordem) {
-    const occ = porNome[chave]
+  for (const occ of porNome.values()) {
     if (occ.length < 2) continue
     const nat = new Set(occ.map((o) => norm(o.pessoa.naturalidade)).filter((x) => x))
     if (nat.size < 2) continue
@@ -814,6 +946,7 @@ async function maestro(h) {
   const estado = { saldo: cfg.orcamento, pedidos: 0, parada: null }
   const naoDespachadas = []
   const falhaDownload = []
+  const errosDownload = Object.create(null)
   const problemas = []
   const paginas = []
   const registos = lotes.map((ids, i) => ({
@@ -869,19 +1002,33 @@ async function maestro(h) {
       estado.saldo -= d.pedidos
       estado.pedidos += d.pedidos
       registos[i].download = d
-      for (const id of d.falhou) falhaDownload.push(id)
+      for (const id of d.falhou) {
+        falhaDownload.push(id)
+        errosDownload[id] = d.erros[id]
+      }
       for (const id of d.pendente) naoDespachadas.push(id)
+      const doPrograma = d.erro ? ' (' + cortar(d.erro, 200) + ')' : ''
       if (!d.valido) {
         estado.parada = { motivo: 'retorno_invalido', sinal: null, lote: i }
-        problemas.push('lote ' + i + ': retorno do baixador invalido; downloads suspensos')
+        problemas.push('lote ' + i + ': retorno do baixador invalido; downloads suspensos' +
+          doPrograma)
+      } else if (d.fatal) {
+        // A interrupcao (ou o erro) prevalece; um sinal do servidor no mesmo lote fica junto.
+        estado.parada = { motivo: d.fatal, sinal: d.sinal, lote: i }
+        problemas.push('lote ' + i + ': o programa saiu com parada "' + d.fatal +
+          '"; downloads suspensos' + doPrograma)
       } else if (d.sinal) {
         estado.parada = { motivo: 'servidor', sinal: d.sinal, lote: i }
+      } else if (d.orcamentoEsgotado) {
+        estado.parada = { motivo: 'orcamento', sinal: null, lote: i }
       }
       const ramos = [() => ler(i, d.ok)]
       if (k + 1 < bloco.length) ramos.push(() => cadeia(bloco, k + 1))
       await parallel(ramos)
     } catch (e) {
-      problemas.push('erro na cadeia de downloads')
+      // Falha da propria orquestracao: nenhum download mais nesta rodada.
+      if (!estado.parada) estado.parada = { motivo: 'erro', sinal: null, lote: bloco[k] }
+      problemas.push('erro na cadeia de downloads; downloads suspensos')
     }
   }
 
@@ -891,18 +1038,51 @@ async function maestro(h) {
   }
 
   phase('Consolidar')
+  // Lote sem retorno de download (nem despachado nem registado, por um erro de
+  // orquestracao) conta como nao despachado, nunca como pagina sem retorno.
+  for (let i = 0; i < lotes.length; i++) {
+    if (registos[i].download !== null) continue
+    for (const id of lotes[i]) {
+      if (naoDespachadas.indexOf(id) < 0 && falhaDownload.indexOf(id) < 0) naoDespachadas.push(id)
+    }
+  }
   const ordem = {}
   lista.ids.forEach((id, n) => { ordem[id] = n })
   paginas.sort((a, b) => ordem[a.fileId] - ordem[b.fileId])
   const assentos = markHomonyms(achatar(paginas))
+  // achatar copia os assentos; a nota de homonimo volta para os de `paginas`,
+  // senao some de toda a saida quando o assento nao entra nos candidatos.
+  let k = 0
+  for (const p of paginas) {
+    for (const a of p.assentos) {
+      a.notas = assentos[k].notas
+      k++
+    }
+  }
   const fim = lista.inicio + lista.ids.length
   const cobreLivro = lista.inicio === 0 && fim >= lista.total
   const cobertura = coverageSummary(paginas, lista.ids,
     { falhaDownload, naoDespachadas, janelaCobreLivro: cobreLivro })
+  // proximoInicio continua a JANELA: primeira imagem nao despachada, ou o fim da
+  // janela. O que ficou para tras dentro dela (falha de download, como o 403 ou um
+  // 404 permanente; pagina sem retorno, a pedir realce ou que nao abriu) vai em
+  // `pendencias`, com o indice absoluto, para ser resolvido a parte. Misturar os
+  // dois prendia a retomada num 404 permanente.
   let proximoInicio = null
   const primeiroFalta = lista.ids.findIndex((id) => naoDespachadas.indexOf(id) >= 0)
   if (primeiroFalta >= 0) proximoInicio = lista.inicio + primeiroFalta
   else if (fim < lista.total) proximoInicio = fim
+  const pendencias = []
+  const tipos = [['falhaDownload', cobertura.falhaDownload], ['semRetorno', cobertura.semRetorno],
+    ['precisaRealce', cobertura.precisaRealce], ['falhaArquivo', cobertura.falhaArquivo]]
+  for (const [tipo, ids] of tipos) {
+    for (const id of ids) {
+      pendencias.push({ fileId: id, indice: lista.inicio + ordem[id], tipo,
+        erro: tipo === 'falhaDownload' && errosDownload[id] !== undefined
+          ? errosDownload[id] : null })
+    }
+  }
+  pendencias.sort((a, b) => a.indice - b.indice)
   if (naoDespachadas.length) {
     log(naoDespachadas.length + ' imagens ficaram por baixar nesta rodada; proximoInicio ' +
       (proximoInicio === null ? 'nenhum' : proximoInicio))
@@ -919,6 +1099,7 @@ async function maestro(h) {
     paginas,
     problemas,
     proximoInicio,
+    pendencias,
   }
 }
 

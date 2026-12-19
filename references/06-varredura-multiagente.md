@@ -96,10 +96,12 @@ python scripts/digitarq.py details "{GUID}"
 python scripts/digitarq.py images "{GUID}" --start 0 --max 120 --json
 ```
 
-O `images --json` traz `fromIndex`, `total`, `returned`, `results` (com `id` e `name`) e,
-quando todos os ids são numéricos, `ids` (texto) e `conferencia` (`fnv1a32:` + 8
-hexadecimais). O maestro recalcula a conferência e recusa a lista **antes de qualquer
-download** se um dígito tiver sido trocado na cópia. O `name` costuma conter número de
+O `images --json` traz `guid`, `fromIndex`, `total`, `returned`, `results` (com `id` e
+`name`) e, quando todos os ids são numéricos, `ids` (texto) e `conferencia` (`fnv1a32:` + 8
+hexadecimais, calculada sobre `GUID|fromIndex|total|ids`). O maestro recalcula a
+conferência e recusa a lista **antes de qualquer download** se um dígito tiver sido trocado
+na cópia, se o `total` mudou, ou se a lista é de **outro livro** (outro GUID): sem isso, as
+imagens de um livro ficariam citadas como prova de outro. O `name` costuma conter número de
 fólio ou ordem de captura — guarde-o, ajuda no §7.
 
 ### 3.2 Recortar o intervalo antes de varrer
@@ -129,7 +131,8 @@ O DigitArq é serviço público. As regras abaixo existem para **não sobrecarre
 serviço**, e moram no programa, não na boa vontade do agente:
 
 - **Um baixando por vez.** Na varredura só o `download-lote` baixa; nunca outro programa nem
-  cliente. Os leitores não têm rede.
+  cliente. Os leitores não recebem comando nem endereço; com o agente `leitor-folios`
+  (Claude Code), também não têm ferramenta de rede (§4B).
 - **Pausa sorteada de 1 a 6 s** antes de cada pedido de imagem, inclusive o primeiro,
   dentro do programa. Depois de o servidor pedir calma (429, ou 503 com `Retry-After`) a
   faixa passa a 2 a 12 s até ao fim do processo.
@@ -142,14 +145,23 @@ serviço**, e moram no programa, não na boa vontade do agente:
 - **Parar em 403, 429 repetido e espera longa.** `Retry-After` até 120 s é respeitado;
   acima disso, ou 403, o programa para na hora (saída 12). Qualquer 429 já marca
   `sinalServidor`, e o maestro não despacha o lote seguinte. Três pedidos seguidos sem
-  imagem válida também param: um servidor em pane recebe no máximo 3 pedidos por processo.
+  imagem válida também param: um servidor em pane recebe no máximo 3 pedidos seguidos.
+- **Interrupção e erro também param.** Se o programa sai com `parada` `interrompido`
+  (saída 130) ou `erro` (saída 1, por exemplo disco cheio no meio do lote), o maestro não
+  despacha mais downloads; a parada fica no resultado com esse motivo.
+- **Redirecionamento não é seguido.** Um 3xx seria um segundo pedido sem pausa e fora do
+  orçamento: o programa trata-o como falha daquela imagem.
 - **Não rode duas varreduras ao mesmo tempo.** Não há trava entre processos: duas
   execuções dobram a carga e podem perder atualizações do registo da pasta.
 - **Pasta fora do OneDrive** e de qualquer pasta sincronizada (Dropbox, Google Drive,
   iCloud): o sincronizador mexe no ficheiro no meio da escrita.
 
-Os pedidos de metadados (1 `search`, 1 `details`, 1 `images` por rodada) ficam fora do
-orçamento, com pausa fixa de 0,5 s, e acontecem antes do primeiro download.
+Os pedidos de metadados ficam fora do orçamento e acontecem antes do primeiro download. Uma
+invocação de `images` pede a janela inteira (até 500) num pedido HTTP; se o servidor a
+devolver em páginas menores, são mais pedidos, com a pausa do `--delay` (0,5 s por omissão)
+entre eles. Cada pedido de metadados pode ainda ter até 3 tentativas em 429 ou 5xx. `search`
+faz um pedido por página de 10 resultados; `details`, um pedido, sem `--delay`. Entre duas
+invocações separadas do programa não há pausa nenhuma: quem as encadeia é que espaça.
 
 ---
 
@@ -167,12 +179,40 @@ Regras: roda **uma única vez**, com tempo limite de 10 minutos; devolve o JSON 
 mesmo com saída diferente de zero (10, 11 e 12 são desfechos previstos); não acrescenta
 pausas, não repete o comando e não baixa nada por outro meio. O programa:
 
-- só aceita JPEG, só grava resposta HTTP 200 inteira (assinatura, `Content-Length`, fim em
-  `FF D9`), com teto de 64 MiB e 120 s por imagem;
-- regista cada ficheiro em `<pasta>/.digitarq-lote.json` (bytes, sha256, tipo, tentativas,
-  início e fim, e os eventos do servidor com o `Retry-After` cru) **antes** de o publicar;
+- só aceita JPEG e só grava resposta HTTP 200, sem seguir redirecionamento, com teto de
+  64 MiB e 120 s por imagem. Antes de publicar, confere a assinatura, o `Content-Length`
+  (quando vem com valor numérico e sem `Content-Encoding`), o fim em `FF D9` e, com o
+  Pillow instalado, decodifica a imagem (todos os quadros, se for MPO). A decodificação
+  recusa corpo que não é imagem e dados que o decodificador rejeita; um corte no meio dos
+  dados que ainda termine em `FF D9` pode passar por ela, e a defesa contra corte é o
+  `Content-Length`. Imagem grande demais para a proteção do Pillow, ou falta de memória,
+  falha como `limite`, não como imagem ruim. O resultado diz em `validacaoJpeg` se o JPEG
+  foi decodificado ou conferido só pelos marcadores (sem o Pillow, o `--force` do download
+  avulso recusa substituir um ficheiro existente);
+- os 120 s são conferidos a cada bloco recebido (cada leitura espera até 30 s), não são um
+  prazo global, e 13 imagens lentas podem passar dos 10 minutos do comando. Os 10 minutos
+  são uma instrução ao agente; se o executor matar o comando, não sai JSON, o maestro debita
+  a concessão inteira e suspende a rodada. O temporário (`.part`) de uma imagem cortada fica
+  na pasta e pode ser apagado;
+- nunca substitui ficheiro: no Windows publica com `os.rename`, que é atômico e recusa
+  destino existente; nos outros sistemas, com hard link, ou, onde não há hard link,
+  reservando o nome com criação exclusiva antes da troca (aí sobra um caso só: outro
+  processo que apague a reserva e ponha lá o seu ficheiro no instante entre as duas
+  operações). Se o destino aparecer durante o download, a imagem fica `falhou` e o ficheiro
+  alheio fica intacto. Com `--force`, o download avulso só substitui um ficheiro existente
+  por imagem decodificada pelo Pillow, em qualquer formato;
+- regista cada imagem **antes** de a publicar (um ficheiro publicado tem sempre registo que
+  o confira); se a publicação falhar, a entrada é desfeita;
+- disco cheio, sem permissão ou sem memória para decodificar: para tudo na hora, com parada
+  `erro`, sem novos pedidos (não conta como falha do servidor). Erro antes do primeiro
+  pedido (pasta, registo) devolve o lote inteiro como `pendente`, com 0 pedidos;
+- o registo fica em `<pasta>/.digitarq-lote.json` (bytes, sha256, tipo, validação,
+  tentativas, início e fim, e os eventos do servidor com o `Retry-After` cru);
 - só reaproveita (`cache`) o que o registo confere por tamanho e sha256; ficheiro sem
-  registo ou alterado fica `falhou` e não é adotado nem sobrescrito.
+  registo ou alterado fica `falhou` e não é adotado nem sobrescrito. Ficheiro registado
+  sem decodificação (por versão antiga ou sem o Pillow) é decodificado no disco antes de
+  ser reaproveitado; se não decodificar (ou não for possível decodificá-lo agora), fica
+  `falhou`, intacto.
 
 Saídas: 0 tudo ok/cache; 1 erro; 2 argumentos; 10 houve falhas; 11 parou no orçamento;
 12 parou por sinal do servidor; 130 interrompido.
@@ -208,18 +248,30 @@ Regras do leitor (inegociáveis):
 
 Os dois maestros repetem este contrato como `ESQUEMAS`; um teste exige que sejam iguais.
 
-**Lista** (de `images --json`): `{fromIndex, total, returned, ids: ["117", ...], conferencia}`.
+**Lista** (de `images --json`):
+`{guid, fromIndex, total, returned, ids: ["117", ...], conferencia}`. O `guid` da lista
+tem de ser o dos `args`, e a lista vazia é sempre recusada: ou a listagem falhou, ou a
+janela está fora do livro, ou o livro não tem imagens. Lista gerada por versão anterior
+(sem `guid`) é recusada; gere-a de novo.
 
 **Retorno do baixador** (o JSON do `download-lote`):
 
 ```json
-{ "versao": 1, "pedidos": 12, "orcamento": 36, "parada": null, "sinalServidor": null,
-  "erro": null, "codigo": 0,
-  "itens": [ { "id": "117", "estado": "ok" }, { "id": "118", "estado": "cache" } ] }
+{ "versao": 1, "tipo": "alta", "pedidos": 1, "orcamento": 36, "parada": null,
+  "sinalServidor": null, "erro": null, "codigo": 0, "validacaoJpeg": "decodificacao",
+  "itens": [ { "id": "117", "estado": "ok", "tentativas": 1 },
+             { "id": "118", "estado": "cache", "tentativas": 0 } ] }
 ```
 
 `estado` é `ok`, `cache`, `falhou` ou `pendente`. `parada` é `null`, `orcamento`,
-`servidor`, `erro` ou `interrompido`.
+`servidor`, `erro` ou `interrompido`. O maestro confere o contrato inteiro que o programa
+produz: `versao` 1, `tipo` `alta`, `orcamento` igual à concessão; `pedidos` igual à soma das
+`tentativas`; item `ok` com pelo menos 1 tentativa e `cache` com 0; `codigo` coerente com a
+`parada` (0 ou 10 sem parada, 11 `orcamento`, 12 `servidor`, 1 `erro`, 130 `interrompido`);
+0 sem falha nem pendente; 10 com falha e sem pendente; pendente só com parada. Um retorno
+fora disso (por exemplo "0 pedidos" com tudo baixado) é inválido: debita a concessão
+inteira e suspende os downloads. Isto apanha um JSON incoerente; não prova que um JSON
+coerente foi copiado fielmente pelo agente.
 
 **Retorno do leitor**: um registo por **página**, com os assentos dentro; `fileId` é texto.
 
@@ -243,9 +295,16 @@ Os dois maestros repetem este contrato como `ESQUEMAS`; um teste exige que sejam
 ```
 
 `estado` da página: `lida` (há assentos), `sem_assento` (branco, capa, guarda, índice),
-`ilegivel`, `precisa_realce`, `falha_arquivo` (o ficheiro não abriu). Página malformada,
-id fora do lote ou página repetida não derrubam o lote: o id fica em `semRetorno` e o
-problema é anotado.
+`ilegivel`, `precisa_realce`, `falha_arquivo` (o ficheiro não abriu). Só página `lida` tem
+assentos. Todo assento tem `tipoAssento` não vazio, `transcricao` com alguma letra ou
+número (só espaço ou só `[?]` não conta) e pelo menos uma pessoa com nome. Juízo fora dos
+valores previstos (`isAlvo` sim/candidato/nao, `isHomonimo` sim/possivel/nao, `confianca`
+alta/media/baixa; acento e maiúscula não contam) fica vazio, sem recusar a página.
+
+Página malformada ou repetida não derruba o lote: o id fica em `semRetorno`, o problema é
+anotado e a página aparece em `pendencias` para o coordenador mandar reler (o maestro não
+relê sozinho). Na página repetida nenhuma das versões vale, porque a segunda podia trazer
+o achado que a primeira não tinha. Id que não é do lote vai para `foraDoLote`.
 
 **Resultado final** do maestro:
 
@@ -253,8 +312,16 @@ problema é anotado.
 { versao, guid, janela: {inicio, quantos, total, cobreLivro},
   orcamento: {teto, pedidos}, parada: null | {motivo, sinal, lote},
   lotes: [{indice, inicio, quantos, download, leitura}],
-  cobertura, candidatos, paginas, problemas, proximoInicio }
+  cobertura, candidatos, paginas, problemas, proximoInicio,
+  pendencias: [{fileId, indice, tipo, erro}] }
 ```
+
+`cobreLivro` diz só que a janela vai do 0 ao total. `coberturaCompleta` diz que toda
+imagem da janela foi baixada e teve retorno válido do leitor, sem pedir realce nem falhar
+ao abrir. Página `ilegivel` conta como coberta e fica em `ilegiveis`: quem fecha um negativo
+tem de declará-las, porque cobertura não é legibilidade. `pendencias` lista, com o índice absoluto no livro, o que ficou para
+trás dentro da janela: `falhaDownload` (com o erro do programa: 403, 404, ficheiro alheio),
+`semRetorno`, `precisaRealce` e `falhaArquivo`.
 
 Campos e o seu porquê:
 - `folio` / `anoCabecalho` — o fólio manuscrito (canto) e o ano lido no **cabeçalho** do
@@ -263,7 +330,9 @@ Campos e o seu porquê:
   dá pais + data; óbito dá idade/cônjuge (ver `04-tipos-de-registo.md`).
 - `transcricao` — o trecho que **prova** a ligação, literal, com `[?]` no incerto.
   Sem transcrição não há achado.
-- `isAlvo` / `isHomonimo` / `confianca` — juízos, não veredictos. O coordenador reconcilia.
+- `isAlvo` / `isHomonimo` / `confianca` — juízos do leitor, não veredictos. O coordenador
+  reconcilia. A nota automática de homónimo (§6) vem do maestro e não muda o
+  `isHomonimo` do leitor.
 - `cobertura` — contada **por página**: `semRetorno`, `falhaDownload`, `naoDespachadas`,
   `precisaRealce` e `falhaArquivo` têm de estar vazios para `coberturaCompleta`.
 
@@ -316,8 +385,13 @@ O maestro já junta as páginas, marca homónimos e ranqueia. O coordenador rev�
 - **Reuso só do que o programa registou.** O `download-lote` só reaproveita ficheiro que o
   registo da pasta confere por tamanho e sha256. Ficheiro posto à mão na pasta, ou
   alterado depois, não é adotado: mova-o ou use outra pasta.
-- **Retomar.** A rodada seguinte usa `inicio: proximoInicio`. Refazer um lote é rodar a
-  subjanela dele: o que já está no disco sai do cache com zero pedidos. As leituras não
+- **Retomar.** A rodada seguinte usa `inicio: proximoInicio`, que continua a janela: a
+  primeira imagem não despachada, ou o fim da janela. O que ficou para trás dentro dela
+  está em `pendencias`, com o índice: uma falha de download se refaz com uma janela curta
+  nesse índice, **depois** de entender o erro (um 404 ou um ficheiro alheio na pasta não
+  se resolvem repetindo o pedido); página sem retorno ou a pedir realce, o coordenador
+  manda reler ou realça. Refazer um lote é rodar a subjanela dele: o que já
+  está no disco sai do cache com zero pedidos. As leituras não
   ficam em disco (o maestro não tem disco); quem grava o resultado é o operador.
 
 ---
@@ -337,7 +411,8 @@ ignorado e o leitor fica restrito só pela instrução.
 
 | `args` | Padrão | Faixa | O quê |
 |---|---|---|---|
-| `guid` **ou** `lista` | — | — | GUID do livro, ou o JSON de `images --json` já obtido (então não há agente de listagem e a janela é a da lista) |
+| `guid` | — | — | GUID do livro que se quer varrer (sempre obrigatório) |
+| `lista` | — | — | opcional: o JSON de `images --json` já obtido (então não há agente de listagem, a janela é a da lista e o `guid` dela tem de ser o de cima) |
 | `pasta` | — | caminho absoluto | onde ficam as imagens; fora de pasta sincronizada |
 | `raizSkill` | — | caminho absoluto | raiz desta skill (onde está `scripts/digitarq.py`) |
 | `alvo` | — | — | `{nome, naturalidade, anoEvento, margemAnos, conjuge}` |
@@ -368,11 +443,11 @@ imagens somaria uns 65 min.
 | Listar uma janela | `python scripts/digitarq.py images "{GUID}" --start I --max K --json` |
 | Sondar o ano por miniatura | `python scripts/digitarq.py download N --thumb` |
 | Baixar um lote (baixador) | `python scripts/digitarq.py download-lote --pasta "<pasta>" --orcamento N <ids>` |
-| Varrer a janela | maestro do §8 com `guid` ou `lista` |
+| Varrer a janela | maestro do §8 com `guid` (e, se já houver, `lista`) |
 | Receber do leitor | registo por página (§5), assentos dentro, `[?]` no incerto |
 | Detetar fólio fora de ordem | comparar `folio` manuscrito + `anoCabecalho` com a posição |
 | Aceitar mesma pessoa | vários eixos batem (naturalidade+filiação+datas+cônjuge), não só nome |
-| Continuar | nova rodada com `inicio: proximoInicio`, depois de mostrar o custo ao utilizador |
+| Continuar | nova rodada com `inicio: proximoInicio`, depois de mostrar o custo ao utilizador; `pendencias` à parte |
 | Fechar um negativo | registar fólios varridos + anos cobertos + ilegíveis + próxima fonte |
 
 ## Continuidade e cobertura

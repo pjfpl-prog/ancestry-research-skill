@@ -202,9 +202,24 @@ def test_p8_get_json_para_com_espera_longa(monkeypatch):
 # Imagens fabricadas e resposta falsa de imagem
 # --------------------------------------------------------------------------- #
 def jpeg_bom(n=4000, semente=0):
-    """JPEG sintetico: assinatura, corpo qualquer, marcador final FF D9."""
-    corpo = bytes((i * 7 + semente) % 251 for i in range(n))
-    return b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + corpo + b"\xff\xd9"
+    """
+    JPEG de verdade, gerado pelo Pillow: o download agora DECODIFICA antes de
+    publicar, e um corpo so com os marcadores FF D8 e FF D9 e recusado. `n` da o
+    tamanho aproximado da imagem; `semente` muda o conteudo (e o SHA-256).
+    """
+    import io
+
+    from PIL import Image
+    lado = max(8, int(n ** 0.5))
+    dados = bytes((i * 7 + semente * 13) % 251 for i in range(lado * lado * 3))
+    buf = io.BytesIO()
+    Image.frombytes("RGB", (lado, lado), dados).save(buf, "JPEG", quality=90)
+    return buf.getvalue()
+
+
+def jpeg_so_marcadores():
+    """Assinatura, zeros e FF D9: passava na regra dos marcadores, nao e imagem."""
+    return b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + b"\x00" * 1000 + b"\xff\xd9"
 
 
 def jpeg_truncado_apos_exif():
@@ -283,21 +298,27 @@ def test_p4_status_diferente_de_200_nao_grava(status, tmp_path, monkeypatch):
 # P5: o que nao e JPEG inteiro nao e publicado
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("caso", ["html", "corpo_html", "clen_maior", "truncado_exif",
-                                  "ligacao_caiu"])
+                                  "ligacao_caiu", "so_marcadores"])
 def test_p5_resposta_invalida_nao_publica(caso, tmp_path):
     bom = jpeg_bom()
     resp = {
         "html": RespostaImagem(corpo=b"<html>manutencao</html>", ctype="text/html"),
         "corpo_html": RespostaImagem(corpo=b"<html>erro</html>" * 20),
-        "clen_maior": RespostaImagem(corpo=bom[:500], headers={"Content-Length": "1000"}),
+        # JPEG inteiro e valido; so o Content-Length anunciado e maior. Assim e so a
+        # conferencia do tamanho que pode recusar (antes o corpo tambem vinha sem
+        # FF D9, e tirar a conferencia do tamanho passava despercebido).
+        "clen_maior": RespostaImagem(corpo=bom,
+                                     headers={"Content-Length": str(len(bom) + 500)}),
         "truncado_exif": RespostaImagem(corpo=jpeg_truncado_apos_exif()),
         "ligacao_caiu": RespostaImagem(blocos=[bom[:100], bom[100:]], erro_no_bloco=1),
+        "so_marcadores": RespostaImagem(corpo=jpeg_so_marcadores()),
     }[caso]
     destino = str(tmp_path / "117.jpg")
     with pytest.raises(digitarq.FalhaImagem) as e:
         digitarq._baixar_imagem(SessaoImagens([resp]), "117", destino, so_jpeg=True)
     esperado = {"html": "conteudo", "corpo_html": "conteudo", "clen_maior": "truncado",
-                "truncado_exif": "truncado", "ligacao_caiu": "truncado"}[caso]
+                "truncado_exif": "truncado", "ligacao_caiu": "truncado",
+                "so_marcadores": "conteudo"}[caso]
     assert e.value.motivo == esperado
     assert list(tmp_path.iterdir()) == [], "nem destino nem temporario"
     assert resp.fechada
@@ -375,11 +396,24 @@ def test_p14_teto_padrao_e_o_declarado():
 # P12: images --json com ids e conferencia
 # --------------------------------------------------------------------------- #
 def test_p12_fnv_vetores_de_referencia():
-    # Valores publicados do FNV-1a de 32 bits para "a" e "foobar"; o terceiro e o
-    # vetor que o maestro JS e o Python tambem conferem.
-    assert digitarq.conferencia_ids(["a"]) == "fnv1a32:e40c292c"
-    assert digitarq.conferencia_ids(["foobar"]) == "fnv1a32:bf9cf968"
-    assert digitarq.conferencia_ids(["101", "102", "103"]) == "fnv1a32:1ac63334"
+    # Valores publicados do FNV-1a de 32 bits para "a" e "foobar"; os outros sao
+    # os vetores que o maestro JS e o Python tambem conferem.
+    assert digitarq.fnv1a32("a") == "fnv1a32:e40c292c"
+    assert digitarq.fnv1a32("foobar") == "fnv1a32:bf9cf968"
+    assert digitarq.fnv1a32("101,102,103") == "fnv1a32:1ac63334"
+    ids = ["101", "102", "103"]
+    assert digitarq.conferencia_lista("abc-123", 0, 3, ids) == "fnv1a32:8891673c"
+    assert digitarq.conferencia_lista("guid", 5, 10, ["6"]) == "fnv1a32:b34cbb0e"
+
+
+def test_p12_conferencia_prende_a_lista_ao_livro_a_janela_e_ao_total():
+    # A mesma lista de ids com outro GUID, outro inicio ou outro total tem de dar
+    # outra conferencia: so com os ids, a lista do livro B passava pelo livro A.
+    ids = ["101", "102", "103"]
+    base = digitarq.conferencia_lista("abc-123", 0, 3, ids)
+    assert digitarq.conferencia_lista("abc-124", 0, 3, ids) != base
+    assert digitarq.conferencia_lista("abc-123", 1, 3, ids) != base
+    assert digitarq.conferencia_lista("abc-123", 0, 30, ids) != base
 
 
 def _imagens_falsas(ids):
@@ -394,8 +428,10 @@ def test_p12_images_json_traz_ids_e_conferencia(monkeypatch, capsys):
     monkeypatch.setattr(digitarq, "_get_json", _imagens_falsas([101, "102", 103]))
     assert digitarq.main(["images", "guid", "--json", "--delay", "0"]) == 0
     saida = json.loads(capsys.readouterr().out)
+    assert saida["guid"] == "guid"
     assert saida["ids"] == ["101", "102", "103"]
-    assert saida["conferencia"] == "fnv1a32:1ac63334"
+    assert saida["conferencia"] == digitarq.conferencia_lista("guid", 0, 3, saida["ids"])
+    assert saida["conferencia"] == "fnv1a32:5afe5e7e"
 
 
 def test_p12_id_nao_numerico_omite_as_chaves_e_avisa(monkeypatch, capsys):
@@ -750,3 +786,389 @@ def test_p13_51_ids_e_erro(tmp_path, monkeypatch, capsys, sem_rede):
     saida = json.loads(capsys.readouterr().out)
     assert saida["pedidos"] == 0 and "ate 50" in saida["erro"]
     assert all(s.pedidos == [] for s in sem_rede)
+
+
+# --------------------------------------------------------------------------- #
+# P15: redirecionamento nao e seguido (servidor HTTP local, 127.0.0.1)
+# --------------------------------------------------------------------------- #
+# Os outros testes entregam o 302 pronto ao programa; aqui quem decide se segue o
+# redirecionamento e o `requests` de verdade, contra um servidor local. Um 3xx
+# seguido sozinho seria um segundo pedido sem pausa e fora do orcamento.
+@pytest.fixture
+def servidor_local():
+    import http.server
+    import threading
+
+    visitas = []
+
+    class Tratador(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802 - nome imposto pelo http.server
+            visitas.append((self.path, self.headers.get("User-Agent")))
+            if self.path.startswith("/destino"):
+                corpo = jpeg_bom()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(corpo)))
+                self.end_headers()
+                self.wfile.write(corpo)
+                return
+            self.send_response(302)
+            self.send_header("Location", "/destino")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Tratador)
+    fio = threading.Thread(target=srv.serve_forever, daemon=True)
+    fio.start()
+    try:
+        yield "http://127.0.0.1:%d" % srv.server_address[1], visitas
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_p15_imagem_com_302_faz_um_pedido_so(servidor_local, tmp_path, monkeypatch):
+    url, visitas = servidor_local
+    monkeypatch.setattr(digitarq, "DISSEMINATION_URL", url + "/imagem")
+    with pytest.raises(digitarq.FalhaImagem) as e:
+        digitarq._baixar_imagem(digitarq._session(), "117", str(tmp_path / "117.jpg"),
+                                so_jpeg=True)
+    assert e.value.motivo == "status" and e.value.status == 302
+    assert [v[0].split("?")[0] for v in visitas] == ["/imagem"], "o /destino nao e pedido"
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_p15_metadados_com_302_param_sem_segundo_pedido(servidor_local):
+    url, visitas = servidor_local
+    with pytest.raises(digitarq.DigitarqError) as e:
+        digitarq._get_json(digitarq._session(), url + "/api/docs", delay=0)
+    assert "redirecionamento" in str(e.value)
+    assert len(visitas) == 1
+
+
+def test_p15_user_agent_honesto_sai_no_pedido_de_verdade(servidor_local, tmp_path,
+                                                        monkeypatch):
+    # Conferir a constante nao prova o que vai no fio; aqui e o cabecalho recebido.
+    url, visitas = servidor_local
+    monkeypatch.setattr(digitarq, "DISSEMINATION_URL", url + "/destino")
+    digitarq._baixar_imagem(digitarq._session(), "117", str(tmp_path / "117.jpg"),
+                            so_jpeg=True)
+    assert visitas[0][1] == digitarq.USER_AGENT
+    assert "Mozilla" not in visitas[0][1]
+
+
+# --------------------------------------------------------------------------- #
+# P16: destino que aparece durante o download nao e sobrescrito
+# --------------------------------------------------------------------------- #
+def test_p16_destino_criado_durante_o_download_fica_intacto(tmp_path):
+    destino = tmp_path / "117.jpg"
+    alheio = b"outro processo gravou isto"
+
+    def outro_processo(info):
+        destino.write_bytes(alheio)  # entre a conferencia e a publicacao
+    resp = RespostaImagem(corpo=jpeg_bom())
+    with pytest.raises(digitarq.FalhaImagem) as e:
+        digitarq._baixar_imagem(SessaoImagens([resp]), "117", str(destino), so_jpeg=True,
+                                antes_de_publicar=outro_processo)
+    assert e.value.motivo == "existe"
+    assert destino.read_bytes() == alheio
+    assert so_o_destino(tmp_path, ["117.jpg"]), "o temporario foi apagado"
+
+
+def test_p16_sem_hard_link_reconfere_antes_de_trocar(tmp_path, monkeypatch):
+    # Caminho de fora do Windows (link e reserva exclusiva), forcado em qualquer sistema.
+    def sem_link(origem, destino):
+        raise PermissionError("sistema de ficheiros sem hard link")
+    monkeypatch.setattr(digitarq, "_PUBLICAR_COM_RENAME", False)
+    monkeypatch.setattr(digitarq.os, "link", sem_link)
+    destino = tmp_path / "117.jpg"
+    # Sem destino: publica pelo replace.
+    corpo = jpeg_bom()
+    digitarq._baixar_imagem(SessaoImagens([RespostaImagem(corpo=corpo)]), "117",
+                            str(destino), so_jpeg=True)
+    assert destino.read_bytes() == corpo and so_o_destino(tmp_path, ["117.jpg"])
+    # Com destino que apareceu: recusa, sem tocar nele.
+    outro = tmp_path / "118.jpg"
+
+    def outro_processo(info):
+        outro.write_bytes(b"alheio")
+    with pytest.raises(digitarq.FalhaImagem) as e:
+        digitarq._baixar_imagem(SessaoImagens([RespostaImagem(corpo=jpeg_bom())]), "118",
+                                str(outro), so_jpeg=True, antes_de_publicar=outro_processo)
+    assert e.value.motivo == "existe" and outro.read_bytes() == b"alheio"
+
+
+def test_p16_force_do_download_avulso_continua_sobrescrevendo(tmp_path, monkeypatch):
+    destino = tmp_path / "117.jpg"
+    destino.write_bytes(b"velho")
+    corpo = jpeg_bom()
+    sessao = SessaoImagens([RespostaImagem(corpo=corpo)])
+    monkeypatch.setattr(digitarq, "_session", lambda: sessao)
+    assert digitarq.main(["download", "117", str(destino), "--force"]) == 0
+    assert destino.read_bytes() == corpo
+
+
+# --------------------------------------------------------------------------- #
+# P17: erro de disco vira resultado, nunca traceback sem JSON
+# --------------------------------------------------------------------------- #
+def test_p17_pasta_que_e_ficheiro_da_erro_estruturado(tmp_path):
+    arquivo = tmp_path / "nao_e_pasta"
+    arquivo.write_bytes(b"x")
+    res, sessao, _, _ = rodar_lote(arquivo, ["101", "102"])
+    assert res["codigo"] == digitarq.SAIDA_ERRO and res["parada"] == "erro"
+    assert "erro de disco" in res["erro"] and sessao.pedidos == []
+    # O lote inteiro volta pendente, sem tentativa: o maestro sabe que nada foi baixado.
+    assert [(i["estado"], i["tentativas"]) for i in res["itens"]] == [("pendente", 0)] * 2
+
+
+def test_p17_falha_ao_gravar_o_registo_no_fim_da_erro_estruturado(tmp_path, monkeypatch):
+    original = digitarq._gravar_registo
+    chamadas = []
+
+    def disco_cheio(pasta, registo, dormir):
+        chamadas.append(1)
+        if len(chamadas) > 1:  # o primeiro registo (do item) grava; o final nao
+            raise OSError(28, "No space left on device")
+        return original(pasta, registo, dormir)
+    monkeypatch.setattr(digitarq, "_gravar_registo", disco_cheio)
+    res, _, _, _ = rodar_lote(tmp_path, ["101"])
+    assert res["codigo"] == digitarq.SAIDA_ERRO and res["parada"] == "erro"
+    assert estados(res) == ["ok"], "o item ja publicado continua declarado"
+
+
+def test_p17_resultado_diz_como_o_jpeg_foi_conferido(tmp_path):
+    res, _, _, _ = rodar_lote(tmp_path, ["101"])
+    assert res["validacaoJpeg"] == "decodificacao"
+
+
+# --------------------------------------------------------------------------- #
+# P6 numa cronologia unica: a pausa vem ANTES de cada pedido
+# --------------------------------------------------------------------------- #
+def test_p6_cronologia_pausa_antes_de_cada_pedido(tmp_path):
+    # Listas separadas de pausas e pedidos nao provam a ordem: quem dormisse
+    # DEPOIS de cada pedido passava. Aqui pausa e pedido entram na mesma fita.
+    fita = []
+
+    class Sessao(SessaoLote):
+        def get(self, url, params=None, headers=None, **kwargs):
+            fita.append(("pedido", params["fileId"]))
+            return super().get(url, params=params, headers=headers, **kwargs)
+    sessao = Sessao(sempre_bom)
+    res = digitarq.baixar_lote(sessao, ["101", "102", "103"], str(tmp_path),
+                               dormir=lambda s: fita.append(("pausa", s)),
+                               sortear=lambda a, b: 2.0, agora=lambda: AGORA)
+    assert res["codigo"] == 0
+    assert fita == [("pausa", 2.0), ("pedido", "101"), ("pausa", 2.0), ("pedido", "102"),
+                    ("pausa", 2.0), ("pedido", "103")]
+
+
+# --------------------------------------------------------------------------- #
+# P18: reparos da segunda revisao (disco, corrida no lote, cache, Pillow)
+# --------------------------------------------------------------------------- #
+def test_p18_disco_cheio_ao_gravar_a_imagem_para_sem_novos_pedidos(tmp_path, monkeypatch):
+    # Antes: FalhaImagem "disco" contava como falha comum, o lote seguia para a imagem
+    # seguinte e, com 3 seguidas, culpava o servidor ("falhas_seguidas").
+    def sem_espaco(*a, **k):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(digitarq.tempfile, "mkstemp", sem_espaco)
+    res, sessao, _, _ = rodar_lote(tmp_path, ["101", "102", "103"])
+    assert sessao.pedidos == ["101"], "um pedido so"
+    assert res["parada"] == "erro" and res["codigo"] == digitarq.SAIDA_ERRO
+    assert res["sinalServidor"] is None
+    assert estados(res) == ["falhou", "pendente", "pendente"]
+
+
+def test_p18_destino_que_aparece_no_lote_sai_do_registo(tmp_path):
+    import json
+    alheio = b"copia de outro processo"
+
+    def roteiro(file_id, n):
+        if file_id == "102":
+            (tmp_path / "102.jpg").write_bytes(alheio)  # depois da conferencia do cache
+        return sempre_bom(file_id, n)
+    res, _, _, _ = rodar_lote(tmp_path, ["101", "102"], roteiro=roteiro)
+    assert estados(res) == ["ok", "falhou"]
+    assert (tmp_path / "102.jpg").read_bytes() == alheio
+    registo = json.loads((tmp_path / digitarq.REGISTO).read_text(encoding="utf-8"))
+    assert "102" not in registo["itens"], "o registo da nossa copia nao vale para a dele"
+    # Na rodada seguinte, o ficheiro alheio nao vira cache.
+    res, sessao, _, _ = rodar_lote(tmp_path, ["102"])
+    assert sessao.pedidos == [] and estados(res) == ["falhou"]
+
+
+def _registo_sem_validacao(pasta, file_id, corpo):
+    """Registo como o da versao antiga (sem o campo validacao) para um ficheiro."""
+    import hashlib
+    import json
+    (pasta / ("%s.jpg" % file_id)).write_bytes(corpo)
+    registo = {"versao": digitarq.REGISTO_VERSAO, "tipo": "alta", "eventos": [],
+               "itens": {file_id: {"arquivo": "%s.jpg" % file_id, "bytes": len(corpo),
+                                   "sha256": hashlib.sha256(corpo).hexdigest()}}}
+    (pasta / digitarq.REGISTO).write_text(json.dumps(registo), encoding="utf-8")
+
+
+def test_p18_cache_antigo_que_nao_decodifica_falha_sem_pedido(tmp_path):
+    corpo = jpeg_so_marcadores()
+    _registo_sem_validacao(tmp_path, "101", corpo)
+    res, sessao, _, _ = rodar_lote(tmp_path, ["101"])
+    assert sessao.pedidos == [] and estados(res) == ["falhou"]
+    assert "nao decodificou" in res["itens"][0]["erro"]
+    assert (tmp_path / "101.jpg").read_bytes() == corpo, "nada sobrescrito"
+
+
+def test_p18_cache_antigo_bom_e_reconferido_e_marcado(tmp_path):
+    import json
+    _registo_sem_validacao(tmp_path, "101", jpeg_bom())
+    res, sessao, _, _ = rodar_lote(tmp_path, ["101"])
+    assert sessao.pedidos == [] and estados(res) == ["cache"]
+    registo = json.loads((tmp_path / digitarq.REGISTO).read_text(encoding="utf-8"))
+    assert registo["itens"]["101"]["validacao"] == "decodificacao"
+
+
+def test_p18_cache_alterado_com_o_mesmo_tamanho_nao_e_cache(tmp_path):
+    # P10 mudava o tamanho; aqui so o SHA-256 pode apanhar a alteracao.
+    rodar_lote(tmp_path, ["101"])
+    alvo = tmp_path / "101.jpg"
+    corpo = bytearray(alvo.read_bytes())
+    corpo[len(corpo) // 2] ^= 0xFF
+    alvo.write_bytes(bytes(corpo))
+    res, sessao, _, _ = rodar_lote(tmp_path, ["101"])
+    assert sessao.pedidos == [] and estados(res) == ["falhou"]
+
+
+def test_p18_sem_pillow_o_force_nao_substitui_um_ficheiro_existente(tmp_path, monkeypatch):
+    monkeypatch.setattr(digitarq, "_decodificador", lambda: None)
+    destino = tmp_path / "117.jpg"
+    bom = jpeg_bom()
+    destino.write_bytes(bom)
+    sessao = SessaoImagens([RespostaImagem(corpo=jpeg_so_marcadores())])
+    monkeypatch.setattr(digitarq, "_session", lambda: sessao)
+    assert digitarq.main(["download", "117", str(destino), "--force"]) == 1
+    assert destino.read_bytes() == bom, "o original bom fica"
+
+
+def test_p18_sem_pillow_o_avulso_avisa_que_so_viu_os_marcadores(tmp_path, monkeypatch,
+                                                                capsys):
+    monkeypatch.setattr(digitarq, "_decodificador", lambda: None)
+    sessao = SessaoImagens([RespostaImagem(corpo=jpeg_bom())])
+    monkeypatch.setattr(digitarq, "_session", lambda: sessao)
+    assert digitarq.main(["download", "117", str(tmp_path / "117.jpg")]) == 0
+    assert "so pelos marcadores" in capsys.readouterr().err
+
+
+def test_p18_a_conferencia_decodifica_os_pixels(tmp_path):
+    # O cabecalho abre; so a decodificacao (load) descobre que os dados acabam antes.
+    # Sem o load() este caso passaria como "decodificado".
+    corpo = jpeg_bom(14400)
+    caminho = tmp_path / "x.jpg"
+    caminho.write_bytes(corpo[:len(corpo) // 2])
+    from PIL import Image
+    with Image.open(caminho) as im:
+        assert im.format == "JPEG"
+    assert digitarq._conferir_imagem(str(caminho))[0] == "invalido"
+
+
+def test_p18_imagem_grande_demais_e_limite_e_nao_conteudo(tmp_path, monkeypatch):
+    from PIL import Image
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10)
+    with pytest.raises(digitarq.FalhaImagem) as e:
+        digitarq._baixar_imagem(SessaoImagens([RespostaImagem(corpo=jpeg_bom())]), "117",
+                                str(tmp_path / "117.jpg"), so_jpeg=True)
+    assert e.value.motivo == "limite"
+
+
+def test_p18_load_truncated_de_quem_importa_nao_afrouxa_a_conferencia(tmp_path):
+    from PIL import ImageFile
+    corpo = jpeg_bom(14400)
+    caminho = tmp_path / "x.jpg"
+    caminho.write_bytes(corpo[:len(corpo) // 2])
+    anterior = ImageFile.LOAD_TRUNCATED_IMAGES
+    ImageFile.LOAD_TRUNCATED_IMAGES = True
+    try:
+        assert digitarq._conferir_imagem(str(caminho))[0] == "invalido"
+        assert ImageFile.LOAD_TRUNCATED_IMAGES is True, "repoe o valor de quem importou"
+    finally:
+        ImageFile.LOAD_TRUNCATED_IMAGES = anterior
+
+
+def test_p18_sem_hard_link_a_reserva_exclusiva_apanha_quem_chega_antes(tmp_path,
+                                                                     monkeypatch):
+    # O outro processo cria o destino imediatamente antes da reserva. Com "conferir se
+    # existe e depois os.replace" (o caminho antigo sem link), um ficheiro criado depois
+    # da conferencia era destruido; a reserva com O_EXCL falha em vez de substituir.
+    destino = tmp_path / "117.jpg"
+    real_open = os.open
+
+    def sem_link(origem, alvo):
+        raise PermissionError("sem hard link")
+
+    def open_com_corrida(caminho, flags, *a, **k):
+        if os.fspath(caminho) == str(destino) and not destino.exists():
+            destino.write_bytes(b"alheio")
+        return real_open(caminho, flags, *a, **k)
+    monkeypatch.setattr(digitarq, "_PUBLICAR_COM_RENAME", False)
+    monkeypatch.setattr(digitarq.os, "link", sem_link)
+    monkeypatch.setattr(digitarq.os, "open", open_com_corrida)
+    with pytest.raises(digitarq.FalhaImagem) as e:
+        digitarq._baixar_imagem(SessaoImagens([RespostaImagem(corpo=jpeg_bom())]), "117",
+                                str(destino), so_jpeg=True)
+    assert e.value.motivo == "existe" and destino.read_bytes() == b"alheio"
+
+
+def test_p18_com_hard_link_o_destino_existente_nao_e_substituido(tmp_path, monkeypatch):
+    monkeypatch.setattr(digitarq, "_PUBLICAR_COM_RENAME", False)
+    destino = tmp_path / "117.jpg"
+    with pytest.raises(digitarq.FalhaImagem) as e:
+        digitarq._baixar_imagem(SessaoImagens([RespostaImagem(corpo=jpeg_bom())]), "117",
+                                str(destino), so_jpeg=True,
+                                antes_de_publicar=lambda info: destino.write_bytes(b"alheio"))
+    assert e.value.motivo == "existe" and destino.read_bytes() == b"alheio"
+    assert so_o_destino(tmp_path, ["117.jpg"])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="o os.rename so recusa destino existente no Windows")
+def test_p18_no_windows_o_rename_nao_substitui(tmp_path, monkeypatch):
+    monkeypatch.setattr(digitarq, "_PUBLICAR_COM_RENAME", True)
+    destino = tmp_path / "117.jpg"
+    with pytest.raises(digitarq.FalhaImagem) as e:
+        digitarq._baixar_imagem(SessaoImagens([RespostaImagem(corpo=jpeg_bom())]), "117",
+                                str(destino), so_jpeg=True,
+                                antes_de_publicar=lambda info: destino.write_bytes(b"alheio"))
+    assert e.value.motivo == "existe" and destino.read_bytes() == b"alheio"
+    assert so_o_destino(tmp_path, ["117.jpg"])
+
+
+def test_p18_force_com_png_de_lixo_nao_substitui(tmp_path, monkeypatch):
+    # Fora do ramo JPEG, a assinatura sozinha deixava lixo substituir um ficheiro bom.
+    destino = tmp_path / "f.png"
+    destino.write_bytes(b"original bom")
+    lixo = b"\x89PNG\r\n\x1a\n" + b"\x00" * 500
+    sessao = SessaoImagens([RespostaImagem(corpo=lixo, ctype="image/png")])
+    monkeypatch.setattr(digitarq, "_session", lambda: sessao)
+    assert digitarq.main(["download", "117", str(destino), "--force"]) == 1
+    assert destino.read_bytes() == b"original bom"
+
+
+def test_p18_falha_na_publicacao_desfaz_o_registo(tmp_path, monkeypatch):
+    import json
+
+    def disco_na_publicacao(temporario, destino, sobrescrever):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(digitarq, "_publicar", disco_na_publicacao)
+    res, sessao, _, _ = rodar_lote(tmp_path, ["101", "102"])
+    assert res["parada"] == "erro" and sessao.pedidos == ["101"]
+    registo = json.loads((tmp_path / digitarq.REGISTO).read_text(encoding="utf-8"))
+    assert "101" not in registo["itens"], "nada certifica uma publicacao que nao houve"
+
+
+def test_p18_memoria_insuficiente_e_erro_local_e_para(tmp_path, monkeypatch):
+    # Falta de memoria ao decodificar e problema desta maquina: para o lote (erro), sem
+    # contar como falha do servidor.
+    monkeypatch.setattr(digitarq, "_conferir_imagem",
+                        lambda caminho, formatos=("JPEG", "MPO"): ("local", "sem memoria"))
+    res, sessao, _, _ = rodar_lote(tmp_path, ["101", "102", "103"])
+    assert sessao.pedidos == ["101"] and res["parada"] == "erro"
+    assert res["sinalServidor"] is None

@@ -172,11 +172,16 @@ def chamar(ling, chamadas):
     return chamar_js(chamadas) if ling == "js" else chamar_py(chamadas)
 
 
-def fnv(ids):
+def fnv_texto(s):
     h = 0x811C9DC5
-    for c in ",".join(ids).encode("ascii"):
+    for c in s.encode("ascii"):
         h = ((h ^ c) * 16777619) & 0xFFFFFFFF
     return "fnv1a32:%08x" % h
+
+
+def conf(guid, inicio, total, ids):
+    """Conferencia da lista: FNV-1a de "GUID|inicio|total|ids" (igual ao digitarq.py)."""
+    return fnv_texto("%s|%d|%d|%s" % (guid, inicio, total, ",".join(ids)))
 
 
 NAN = {"$nan": 1}
@@ -192,11 +197,34 @@ CFG_CMD_WIN = {"python": "python", "raizSkill": "C:\\skill", "pasta": "C:\\dados
                "guid": "abc-123", "inicio": 0, "quantos": 120}
 CFG_CMD_POSIX = {"python": "python3", "raizSkill": "/opt/skill", "pasta": "/dados/livro 1",
                  "guid": "abc-123", "inicio": 24, "quantos": 12}
-LISTA_BOA = {"fromIndex": 0, "total": 3, "returned": 3, "ids": ["101", "102", "103"],
-             "conferencia": "fnv1a32:1ac63334"}
-CFG_LISTA = {"inicio": 0, "quantos": 120}
+LISTA_BOA = {"guid": "abc-123", "fromIndex": 0, "total": 3, "returned": 3,
+             "ids": ["101", "102", "103"], "conferencia": "fnv1a32:8891673c"}
+CFG_LISTA = {"guid": "abc-123", "inicio": 0, "quantos": 120}
 INVALIDO_12 = {"ok": [], "falhou": ["1", "2"], "pendente": [], "pedidos": 6, "sinal": None,
+               "fatal": None, "orcamentoEsgotado": False, "erro": None,
+               "erros": {"1": "retorno do baixador invalido", "2": "retorno do baixador invalido"},
                "valido": False}
+
+
+def _it(ident, estado, tentativas):
+    return {"id": ident, "estado": estado, "tentativas": tentativas}
+
+
+def _valido(ok=(), falhou=(), pendente=(), pedidos=0, sinal=None, fatal=None,
+            orcamento_esgotado=False, erro=None, erros=None):
+    return {"ok": list(ok), "falhou": list(falhou), "pendente": list(pendente),
+            "pedidos": pedidos, "sinal": sinal, "fatal": fatal,
+            "orcamentoEsgotado": orcamento_esgotado, "erro": erro,
+            "erros": erros if erros is not None else {i: "falhou" for i in falhou},
+            "valido": True}
+
+
+def _ret(pedidos, itens, parada=None, codigo=0, sinal=None, **extra):
+    """Retorno do download-lote para um lote de concessao 6, coerente por omissao."""
+    r = {"versao": 1, "tipo": "alta", "orcamento": 6, "pedidos": pedidos, "parada": parada,
+         "sinalServidor": sinal, "erro": None, "codigo": codigo, "itens": itens}
+    r.update(extra)
+    return r
 
 
 def _com(base, **mudancas):
@@ -342,19 +370,60 @@ VETORES = [
     ("validarAlvo", [_com(ALVO_EXEMPLO, nome="x" * 500)], ERRO),
     ("validarAlvo", [_com(ALVO_EXEMPLO, conjuge=7)], ERRO),
     ("validarAlvo", [None], ERRO),
-    # N4 conferenciaIds e validarLista
-    ("conferenciaIds", [["a"]], "fnv1a32:e40c292c"),
-    ("conferenciaIds", [["foobar"]], "fnv1a32:bf9cf968"),
-    ("conferenciaIds", [["101", "102", "103"]], "fnv1a32:1ac63334"),
+    # A17: comprimento em code points nos dois (61 caracteres fora do plano basico
+    # passavam no Python e eram recusados no JS, que contava 122 unidades UTF-16)
+    ("validarAlvo", [_com(ALVO_EXEMPLO, nome="\U0001d538" * 61)],
+     _com(ALVO_EXEMPLO, nome="\U0001d538" * 61)),
+    ("validarAlvo", [_com(ALVO_EXEMPLO, nome="\U0001d538" * 121)], ERRO),
+    ("validarAlvo", [_com(ALVO_EXEMPLO, nome="   ")], ERRO),
+    # so um acento combinante: norm() deixa vazio e casaria com qualquer nome vazio
+    ("validarAlvo", [_com(ALVO_EXEMPLO, nome="\u0301")], ERRO),
+    # N4 fnv1a32, conferenciaLista e validarLista
+    ("fnv1a32", ["a"], "fnv1a32:e40c292c"),
+    ("fnv1a32", ["foobar"], "fnv1a32:bf9cf968"),
+    ("fnv1a32", ["101,102,103"], "fnv1a32:1ac63334"),
+    ("conferenciaLista", ["abc-123", 0, 3, ["101", "102", "103"]], "fnv1a32:8891673c"),
+    ("conferenciaLista", ["guid", 5, 10, ["6"]], "fnv1a32:b34cbb0e"),
     ("validarLista", [LISTA_BOA, CFG_LISTA],
-     {"inicio": 0, "total": 3, "ids": ["101", "102", "103"], "conferencia": "fnv1a32:1ac63334"}),
-    ("validarLista", [{"fromIndex": 10, "total": 50, "returned": 2, "ids": ["7", 8],
-                       "conferencia": fnv(["7", "8"])}, {"inicio": 10, "quantos": 2}],
-     {"inicio": 10, "total": 50, "ids": ["7", "8"], "conferencia": fnv(["7", "8"])}),
+     {"inicio": 0, "total": 3, "ids": ["101", "102", "103"], "conferencia": "fnv1a32:8891673c"}),
+    ("validarLista", [{"guid": "abc-123", "fromIndex": 10, "total": 50, "returned": 2,
+                       "ids": ["7", 8], "conferencia": conf("abc-123", 10, 50, ["7", "8"])},
+                      {"guid": "abc-123", "inicio": 10, "quantos": 2}],
+     {"inicio": 10, "total": 50, "ids": ["7", "8"],
+      "conferencia": conf("abc-123", 10, 50, ["7", "8"])}),
     # um digito trocado: contagem, formato e unicidade passam, so a conferencia apanha
     ("validarLista", [_com(LISTA_BOA, ids=["101", "102", "113"]), CFG_LISTA], ERRO),
     ("validarLista", [_com(LISTA_BOA, ids=["101", "101", "103"],
-                           conferencia=fnv(["101", "101", "103"])), CFG_LISTA], ERRO),
+                           conferencia=conf("abc-123", 0, 3, ["101", "101", "103"])),
+                      CFG_LISTA], ERRO),
+    # A4: a lista de OUTRO livro, com conferencia certa para esse outro livro
+    ("validarLista", [_com(LISTA_BOA, guid="xyz-9",
+                           conferencia=conf("xyz-9", 0, 3, ["101", "102", "103"])),
+                      CFG_LISTA], ERRO),
+    ("validarLista", [_com(LISTA_BOA, guid=UNDEF), CFG_LISTA], ERRO),
+    # A4: total trocado com a contagem ainda a bater (janela de 3): so a conferencia apanha
+    ("validarLista", [_com(LISTA_BOA, total=30), _com(CFG_LISTA, quantos=3)], ERRO),
+    # lista vazia nunca e varredura: no meio do livro, depois do fim, livro sem imagens e
+    # o que o agente devolve quando a listagem nao deu JSON. O primeiro vetor e o defeito
+    # original: com a lista pronta, quantos sai 0 da propria lista e a contagem passava.
+    ("validarLista", [{"guid": "abc-123", "fromIndex": 40, "total": 600, "returned": 0,
+                       "ids": [], "conferencia": conf("abc-123", 40, 600, [])},
+                      {"guid": "abc-123", "inicio": 40, "quantos": 0}], ERRO),
+    ("validarLista", [{"guid": "abc-123", "fromIndex": 40, "total": 600, "returned": 0,
+                       "ids": [], "conferencia": conf("abc-123", 40, 600, [])},
+                      {"guid": "abc-123", "inicio": 40, "quantos": 120}],
+     ERRO),
+    ("validarLista", [{"guid": "abc-123", "fromIndex": 200, "total": 100, "returned": 0,
+                       "ids": [], "conferencia": conf("abc-123", 200, 100, [])},
+                      {"guid": "abc-123", "inicio": 200, "quantos": 120}], ERRO),
+    ("validarLista", [{"guid": "abc-123", "fromIndex": 0, "total": 0, "returned": 0,
+                       "ids": [], "conferencia": conf("abc-123", 0, 0, [])}, CFG_LISTA], ERRO),
+    ("validarLista", [{"guid": "abc-123", "fromIndex": 0, "total": 0, "returned": 0,
+                       "ids": [], "conferencia": ""}, CFG_LISTA],
+     ERRO),
+    # R12: a conferencia so aceita texto ASCII nos tres (digitarq.py, JS e Python)
+    ("fnv1a32", ["\u00e1"], ERRO),
+    ("fnv1a32", ["\U0001f600"], ERRO),
     ("validarLista", [_com(LISTA_BOA, returned=2), CFG_LISTA], ERRO),
     ("validarLista", [_com(LISTA_BOA, fromIndex=1), CFG_LISTA], ERRO),
     ("validarLista", [_com(LISTA_BOA, total=5), CFG_LISTA], ERRO),
@@ -378,48 +447,120 @@ VETORES = [
     ("montarInstrucaoLeitor", [{"arquivos": ["C:\\dados\\livro 1\\117.jpg",
                                              "C:\\dados\\livro 1\\118.jpg"],
                                 "alvo": ALVO_RANK}], _texto_leitor_ok),
-    # N7 validarRetornoDownload: nunca lanca; invalido debita a concessao inteira
+    # N7 validarRetornoDownload: nunca lanca; invalido debita a concessao inteira.
+    # Cada vetor invalido tem UMA violacao; o resto do retorno e coerente.
     ("validarRetornoDownload", [None, ["1", "2"], 6], INVALIDO_12),
     ("validarRetornoDownload", ["texto", ["1", "2"], 6], INVALIDO_12),
     ("validarRetornoDownload", [[], ["1", "2"], 6], INVALIDO_12),
-    ("validarRetornoDownload", [{"pedidos": 1, "itens": "x"}, ["1", "2"], 6], INVALIDO_12),
-    ("validarRetornoDownload", [{"pedidos": 2, "itens": [{"id": "1", "estado": "ok"},
-                                                          {"id": "3", "estado": "ok"}]},
-                                ["1", "2"], 6], INVALIDO_12),
-    ("validarRetornoDownload", [{"pedidos": 2, "itens": [{"id": "1", "estado": "ok"},
-                                                          {"id": "2", "estado": "feito"}]},
-                                ["1", "2"], 6], INVALIDO_12),
-    ("validarRetornoDownload", [{"pedidos": 2, "itens": [{"id": "1", "estado": "ok"}]},
-                                ["1", "2"], 6], INVALIDO_12),
-    ("validarRetornoDownload", [{"pedidos": 2, "itens": [{"id": "1", "estado": "ok"},
-                                                          {"id": "1", "estado": "ok"}]},
-                                ["1", "2"], 6], INVALIDO_12),
-    ("validarRetornoDownload", [{"pedidos": -1, "itens": []}, ["1", "2"], 6], INVALIDO_12),
-    ("validarRetornoDownload", [{"pedidos": 999, "itens": [{"id": "1", "estado": "ok"},
-                                                            {"id": "2", "estado": "ok"}]},
-                                ["1", "2"], 6], INVALIDO_12),
-    ("validarRetornoDownload", [{"pedidos": "12", "itens": [{"id": "1", "estado": "ok"},
-                                                             {"id": "2", "estado": "ok"}]},
-                                ["1", "2"], 6], INVALIDO_12),
-    ("validarRetornoDownload", [{"pedidos": 2, "sinalServidor": 429,
-                                 "itens": [{"id": "1", "estado": "ok"},
-                                           {"id": "2", "estado": "ok"}]}, ["1", "2"], 6],
+    ("validarRetornoDownload", [_ret(1, "x"), ["1", "2"], 6], INVALIDO_12),
+    ("validarRetornoDownload", [_ret(2, [_it("1", "ok", 1), _it("3", "ok", 1)]), ["1", "2"], 6],
      INVALIDO_12),
-    ("validarRetornoDownload", [{"pedidos": 4, "sinalServidor": None, "parada": None,
-                                 "itens": [{"id": 2, "estado": "falhou"},
-                                           {"id": "1", "estado": "cache"}]}, ["1", "2"], 6],
-     {"ok": ["1"], "falhou": ["2"], "pendente": [], "pedidos": 4, "sinal": None,
-      "valido": True}),
-    ("validarRetornoDownload", [{"pedidos": 6, "sinalServidor": "429", "parada": None,
-                                 "itens": [{"id": "1", "estado": "ok"},
-                                           {"id": "2", "estado": "pendente"}]}, ["1", "2"], 6],
-     {"ok": ["1"], "falhou": [], "pendente": ["2"], "pedidos": 6, "sinal": "429",
-      "valido": True}),
-    ("validarRetornoDownload", [{"pedidos": 3, "sinalServidor": None, "parada": "servidor",
-                                 "itens": [{"id": "1", "estado": "falhou"},
-                                           {"id": "2", "estado": "pendente"}]}, ["1", "2"], 6],
-     {"ok": [], "falhou": ["1"], "pendente": ["2"], "pedidos": 3, "sinal": "servidor",
-      "valido": True}),
+    ("validarRetornoDownload", [_ret(2, [_it("1", "ok", 1), _it("2", "feito", 1)]),
+                                ["1", "2"], 6], INVALIDO_12),
+    ("validarRetornoDownload", [_ret(1, [_it("1", "ok", 1)]), ["1", "2"], 6], INVALIDO_12),
+    ("validarRetornoDownload", [_ret(2, [_it("1", "ok", 1), _it("1", "ok", 1)]), ["1", "2"], 6],
+     INVALIDO_12),
+    ("validarRetornoDownload", [_ret(-1, []), ["1", "2"], 6], INVALIDO_12),
+    # pedidos acima da concessao, com a soma das tentativas a bater (so o teto apanha)
+    ("validarRetornoDownload", [_ret(7, [_it("1", "ok", 3), _it("2", "ok", 3),
+                                         _it("3", "ok", 1)]), ["1", "2", "3"], 6],
+     _com(INVALIDO_12, falhou=["1", "2", "3"],
+          erros={x: "retorno do baixador invalido" for x in ("1", "2", "3")})),
+    ("validarRetornoDownload", [_ret("2", [_it("1", "ok", 1), _it("2", "ok", 1)]), ["1", "2"], 6],
+     INVALIDO_12),
+    ("validarRetornoDownload", [_ret(2, [_it("1", "ok", 1), _it("2", "ok", 1)], sinal=429),
+                                ["1", "2"], 6], INVALIDO_12),
+    # A2: numeros que o programa nao produz. "0 pedidos" com tudo baixado nao debitava.
+    ("validarRetornoDownload", [_ret(0, [_it("1", "ok", 1), _it("2", "ok", 1)]), ["1", "2"], 6],
+     INVALIDO_12),
+    ("validarRetornoDownload", [_ret(0, [_it("1", "ok", 0), _it("2", "ok", 0)]), ["1", "2"], 6],
+     INVALIDO_12),
+    ("validarRetornoDownload", [_ret(2, [_it("1", "ok", 1), _it("2", "cache", 1)]),
+                                ["1", "2"], 6], INVALIDO_12),
+    ("validarRetornoDownload", [_ret(2, [{"id": "1", "estado": "ok"}, _it("2", "ok", 1)]),
+                                ["1", "2"], 6], INVALIDO_12),
+    ("validarRetornoDownload", [_ret(5, [_it("1", "ok", 4), _it("2", "ok", 1)]), ["1", "2"], 6],
+     INVALIDO_12),
+    ("validarRetornoDownload", [_ret(2, [_it("1", "ok", "1"), _it("2", "ok", 1)]),
+                                ["1", "2"], 6], INVALIDO_12),
+    ("validarRetornoDownload", [_ret(2, [_it("1", "ok", True), _it("2", "ok", 1)]),
+                                ["1", "2"], 6], INVALIDO_12),
+    # A2: contrato inteiro (versao, tipo, concessao, codigo x parada x estados)
+    ("validarRetornoDownload", [_ret(2, [_it("1", "ok", 1), _it("2", "ok", 1)], versao=2),
+                                ["1", "2"], 6], INVALIDO_12),
+    ("validarRetornoDownload", [_ret(2, [_it("1", "ok", 1), _it("2", "ok", 1)],
+                                     tipo="miniatura"), ["1", "2"], 6], INVALIDO_12),
+    ("validarRetornoDownload", [_ret(2, [_it("1", "ok", 1), _it("2", "ok", 1)], orcamento=120),
+                                ["1", "2"], 6], INVALIDO_12),
+    ("validarRetornoDownload", [_ret(1, [_it("1", "falhou", 1), _it("2", "cache", 0)]),
+                                ["1", "2"], 6], INVALIDO_12),
+    ("validarRetornoDownload", [_ret(1, [_it("1", "ok", 1), _it("2", "pendente", 0)]),
+                                ["1", "2"], 6], INVALIDO_12),
+    ("validarRetornoDownload", [_ret(2, [_it("1", "ok", 1), _it("2", "ok", 1)], codigo=10),
+                                ["1", "2"], 6], INVALIDO_12),
+    ("validarRetornoDownload", [_ret(1, [_it("1", "ok", 1), _it("2", "pendente", 0)],
+                                     codigo=10), ["1", "2"], 6], INVALIDO_12),
+    ("validarRetornoDownload", [_ret(2, [_it("1", "ok", 1), _it("2", "ok", 1)], codigo=99),
+                                ["1", "2"], 6], INVALIDO_12),
+    ("validarRetornoDownload", [_ret(1, [_it("1", "ok", 1), _it("2", "pendente", 0)],
+                                     parada="inventada", codigo=11), ["1", "2"], 6], INVALIDO_12),
+    ("validarRetornoDownload", [_ret(1, [_it("1", "ok", 1), _it("2", "pendente", 0)],
+                                     parada="orcamento", codigo=12), ["1", "2"], 6], INVALIDO_12),
+    ("validarRetornoDownload", [_ret(1, [_it("1", "ok", 1), _it("2", "pendente", 0)],
+                                     parada=None, codigo=130), ["1", "2"], 6], INVALIDO_12),
+    ("validarRetornoDownload", [{k: v for k, v in _ret(2, [_it("1", "ok", 1),
+                                                           _it("2", "ok", 1)]).items()
+                                 if k != "parada"}, ["1", "2"], 6], INVALIDO_12),
+    # parada que nao e texto (o JS convertia ["erro"] em "erro" e perdia a parada fatal)
+    ("validarRetornoDownload", [_ret(1, [_it("1", "ok", 1), _it("2", "pendente", 0)],
+                                     parada=["erro"], codigo=1), ["1", "2"], 6], INVALIDO_12),
+    ("validarRetornoDownload", [_ret(1, [_it("1", "ok", 1), _it("2", "pendente", 0)],
+                                     parada={"toString": None}, codigo=1), ["1", "2"], 6],
+     INVALIDO_12),
+    # parada no orcamento sem ter gasto a concessao
+    ("validarRetornoDownload", [_ret(0, [_it("1", "pendente", 0), _it("2", "pendente", 0)],
+                                     parada="orcamento", codigo=11), ["1", "2"], 6], INVALIDO_12),
+    # sinalServidor e obrigatorio (um 429 recuperado nao pode sumir na copia)
+    ("validarRetornoDownload", [{k: v for k, v in _ret(2, [_it("1", "ok", 1),
+                                                           _it("2", "ok", 1)]).items()
+                                 if k != "sinalServidor"}, ["1", "2"], 6], INVALIDO_12),
+    # erro vazio do item vira "falhou" nos dois
+    ("validarRetornoDownload", [_ret(3, [dict(_it(2, "falhou", 3), erro=""),
+                                         _it("1", "cache", 0)], codigo=10), ["1", "2"], 6],
+     _valido(ok=["1"], falhou=["2"], pedidos=3)),
+    # invalido com mensagem do programa: a mensagem segue para os problemas
+    ("validarRetornoDownload", [_ret(0, [], parada="erro", codigo=1,
+                                     erro="erro de disco em 'X': sem espaco"), ["1", "2"], 6],
+     _com(INVALIDO_12, erro="erro de disco em 'X': sem espaco")),
+    # validos
+    ("validarRetornoDownload", [_ret(3, [_it(2, "falhou", 3), _it("1", "cache", 0)], codigo=10),
+                                ["1", "2"], 6],
+     _valido(ok=["1"], falhou=["2"], pedidos=3)),
+    ("validarRetornoDownload", [_ret(3, [dict(_it(2, "falhou", 3), erro="HTTP 404 x"),
+                                         _it("1", "cache", 0)], codigo=10), ["1", "2"], 6],
+     _valido(ok=["1"], falhou=["2"], pedidos=3, erros={"2": "HTTP 404 x"})),
+    ("validarRetornoDownload", [_ret(3, [_it("1", "ok", 2), _it("2", "ok", 1)], sinal="429"),
+                                ["1", "2"], 6],
+     _valido(ok=["1", "2"], pedidos=3, sinal="429")),
+    ("validarRetornoDownload", [_ret(1, [_it("1", "falhou", 1), _it("2", "pendente", 0)],
+                                     parada="servidor", codigo=12), ["1", "2"], 6],
+     _valido(falhou=["1"], pendente=["2"], pedidos=1, sinal="servidor")),
+    ("validarRetornoDownload", [_ret(6, [_it("1", "ok", 3), _it("2", "pendente", 3)],
+                                     parada="orcamento", codigo=11), ["1", "2"], 6],
+     _valido(ok=["1"], pendente=["2"], pedidos=6, orcamento_esgotado=True)),
+    # A1: interrupcao e erro no meio do lote param a rodada (fatal), nao so o sinal
+    ("validarRetornoDownload", [_ret(1, [_it("1", "ok", 1), _it("2", "pendente", 0)],
+                                     parada="interrompido", codigo=130), ["1", "2"], 6],
+     _valido(ok=["1"], pendente=["2"], pedidos=1, fatal="interrompido")),
+    ("validarRetornoDownload", [_ret(1, [_it("1", "ok", 1), _it("2", "pendente", 0)],
+                                     parada="erro", codigo=1, erro="registo preso"),
+                                ["1", "2"], 6],
+     _valido(ok=["1"], pendente=["2"], pedidos=1, fatal="erro", erro="registo preso")),
+    # um 429 e depois a interrupcao: as duas coisas chegam
+    ("validarRetornoDownload", [_ret(2, [_it("1", "ok", 2), _it("2", "pendente", 0)],
+                                     parada="interrompido", codigo=130, sinal="429"),
+                                ["1", "2"], 6],
+     _valido(ok=["1"], pendente=["2"], pedidos=2, sinal="429", fatal="interrompido")),
     # N8 validarRetornoLeitor com retorno malformado: nunca lanca
     ("validarRetornoLeitor", [None, ["117", "118"]],
      _leitor_vazio("retorno do leitor nao e objeto")),
@@ -455,13 +596,73 @@ VETORES = [
         {"fileId": 117, "estado": "sem_assento"},
         {"fileId": "999", "estado": "sem_assento"},
         _pag(fileId="118", folio="12v", anoCabecalho=1718, notas="n"),
-        {"fileId": "118", "estado": "ilegivel"}]}, ["117", "118"]],
+        {"fileId": "118", "estado": "ilegivel"},
+        {"fileId": "118", "estado": "sem_assento"}]}, ["117", "118"]],
+     # A10: pagina repetida nao fica com a primeira versao (a segunda podia trazer o
+     # achado); vai para semRetorno, como o guia 06 diz, e o problema sai uma vez so.
      {"paginas": [{"fileId": "117", "estado": "sem_assento", "folio": "", "anoCabecalho": None,
-                   "notas": "", "assentos": []},
-                  {"fileId": "118", "estado": "lida", "folio": "12v", "anoCabecalho": 1718,
-                   "notas": "n", "assentos": [ASSENTO_X]}],
-      "semRetorno": [], "foraDoLote": ["999"],
-      "problemas": ["pagina 118 repetida; ficou a primeira"]}),
+                   "notas": "", "assentos": []}],
+      "semRetorno": ["118"], "foraDoLote": ["999"],
+      "problemas": ["pagina 118 repetida; vai para semRetorno"]}),
+    # A9: sem transcricao nao ha achado; assento so em pagina lida
+    ("validarRetornoLeitor", [{"paginas": [_pag(assentos=[{"tipoAssento": "b",
+                                                            "transcricao": "",
+                                                            "pessoas": [{"nome": "X"}]}])]},
+                              ["117", "118"]],
+     _leitor_vazio("pagina 117: assento malformado")),
+    ("validarRetornoLeitor", [{"paginas": [_pag(assentos=[{"tipoAssento": "b",
+                                                            "transcricao": " \u00a0\t",
+                                                            "pessoas": [{"nome": "X"}]}])]},
+                              ["117", "118"]],
+     _leitor_vazio("pagina 117: assento malformado")),
+    ("validarRetornoLeitor", [{"paginas": [_pag(assentos=[{"tipoAssento": "b",
+                                                            "pessoas": [{"nome": "X"}]}])]},
+                              ["117", "118"]],
+     _leitor_vazio("pagina 117: assento malformado")),
+    ("validarRetornoLeitor", [{"paginas": [_pag(assentos=[{"tipoAssento": "b",
+                                                            "transcricao": "\u0085",
+                                                            "pessoas": [{"nome": "X"}]}])]},
+                              ["117", "118"]],
+     _leitor_vazio("pagina 117: assento malformado")),
+    ("validarRetornoLeitor", [{"paginas": [_pag(assentos=[{"tipoAssento": "b",
+                                                            "transcricao": "[?] [?]",
+                                                            "pessoas": [{"nome": "X"}]}])]},
+                              ["117", "118"]],
+     _leitor_vazio("pagina 117: assento malformado")),
+    ("validarRetornoLeitor", [{"paginas": [_pag(assentos=[{"tipoAssento": " ",
+                                                            "transcricao": "t",
+                                                            "pessoas": [{"nome": "X"}]}])]},
+                              ["117", "118"]],
+     _leitor_vazio("pagina 117: assento malformado")),
+    ("validarRetornoLeitor", [{"paginas": [_pag(assentos=[{"tipoAssento": "b",
+                                                            "transcricao": "t",
+                                                            "pessoas": []}])]},
+                              ["117", "118"]],
+     _leitor_vazio("pagina 117: assento malformado")),
+    ("validarRetornoLeitor", [{"paginas": [_pag(assentos=[{"tipoAssento": "b",
+                                                            "transcricao": "t",
+                                                            "pessoas": [{"nome": "  "}]}])]},
+                              ["117", "118"]],
+     _leitor_vazio("pagina 117: assento malformado")),
+    ("validarRetornoLeitor", [{"paginas": [_pag(assentos=[{"tipoAssento": "b",
+                                                            "transcricao": "t",
+                                                            "pessoas": [{"nome": "\u0301"}]}])]},
+                              ["117", "118"]],
+     _leitor_vazio("pagina 117: assento malformado")),
+    # repetida depois de uma copia malformada: os dois problemas ficam registados
+    ("validarRetornoLeitor", [{"paginas": [_pag(estado="inventado"), _pag()]}, ["117", "118"]],
+     _leitor_vazio("pagina 117: estado invalido", "pagina 117 repetida; vai para semRetorno")),
+    # juizos fora do conjunto viram vazio; acento e maiuscula nao contam
+    ("validarRetornoLeitor", [{"paginas": [_pag(assentos=[
+        {"tipoAssento": "batismo", "transcricao": "t", "pessoas": [{"nome": "X"}],
+         "isAlvo": "N\u00e3o", "isHomonimo": "qualquer", "confianca": " ALTA "}])]},
+        ["117"]],
+     lambda r: [(a["isAlvo"], a["isHomonimo"], a["confianca"])
+                for a in r["paginas"][0]["assentos"]] == [("nao", "", "alta")]),
+    ("validarRetornoLeitor", [{"paginas": [_pag(estado="sem_assento")]}, ["117", "118"]],
+     _leitor_vazio("pagina 117: estado sem_assento com assentos")),
+    ("validarRetornoLeitor", [{"paginas": [_pag(estado="ilegivel")]}, ["117", "118"]],
+     _leitor_vazio("pagina 117: estado ilegivel com assentos")),
     # N9 markHomonyms e rankCandidates (acentos, ponto por assento, ordem estavel)
     ("markHomonyms", [[_assento("1", [{"nome": "Jos\u00e9 da Silva", "naturalidade": "Lugar-A"}]),
                        _assento("2", [{"nome": "JOSE DA SILVA", "naturalidade": "lugar-b"}],
@@ -469,6 +670,12 @@ VETORES = [
                        _assento("3", [{"nome": "Maria", "naturalidade": "Lugar-A"}]),
                        _assento("4", [{"nome": "Maria", "naturalidade": "Lug\u00e1r-a"}])]],
      lambda r: [a["notas"] for a in r] == [NOTA, "tinta fraca; " + NOTA, "", ""]),
+    # A7: nomes iguais a propriedades herdadas de Object nao derrubam o JS
+    ("markHomonyms", [[_assento("1", [{"nome": "Constructor", "naturalidade": "Lugar-A"}]),
+                       _assento("2", [{"nome": "constructor", "naturalidade": "Lugar-B"}]),
+                       _assento("3", [{"nome": "toString"}, {"nome": "__proto__"}]),
+                       _assento("4", [{"nome": "__proto__", "naturalidade": "Lugar-C"}])]],
+     lambda r: [a["notas"] for a in r] == [NOTA, NOTA, "", ""]),
     ("rankCandidates", [ASSENTOS_RANK, ALVO_RANK],
      lambda r: _projecao_rank(r) == [[8, "2"], [2, "1"], [2, "4"], [1, "3"]]),
     ("rankCandidates", [ASSENTOS_RANK, _com(ALVO_RANK, naturalidade=None, anoEvento=None)],
@@ -505,11 +712,11 @@ VETORES += [
       "raizSkill": "C:\\skill", "alvo": ALVO_EXEMPLO, "inicio": 0, "quantos": 120,
       "orcamento": 120, "leitores": 4, "tamanhoLote": 12, "python": "python",
       "agenteLeitor": None}),
-    ("validarArgs", [_com(_ARGS_BASE, guid=UNDEF, lista=LISTA_BOA, agenteLeitor="leitor-folios",
+    ("validarArgs", [_com(_ARGS_BASE, lista=LISTA_BOA, agenteLeitor="leitor-folios",
                           python="py", leitores=1, tamanhoLote=13, orcamento=2000)],
      lambda c: (c["inicio"], c["quantos"], c["guid"], c["agenteLeitor"], c["python"],
                 c["leitores"], c["tamanhoLote"], c["orcamento"])
-     == (0, 3, None, "leitor-folios", "py", 1, 13, 2000)),
+     == (0, 3, "abc-123", "leitor-folios", "py", 1, 13, 2000)),
 ] + [("validarArgs", [_com(_ARGS_BASE, **{campo: valor})], ERRO) for campo, valor in [
     ("leitores", 0), ("leitores", NAN), ("leitores", "2"), ("leitores", 2.5),
     ("leitores", INF), ("leitores", 9), ("leitores", True), ("tamanhoLote", 14),
@@ -522,6 +729,15 @@ VETORES += [
     ("validarArgs", [None], ERRO),
     ("validarArgs", [_com(_ARGS_BASE, lista=_com(LISTA_BOA, ids="x"))], ERRO),
     ("validarArgs", [_com(_ARGS_BASE, lista=LISTA_BOA, inicio=5)], ERRO),
+    # A4: o guid dos args e obrigatorio (a intencao do operador) e a lista traz o seu
+    ("validarArgs", [_com(_ARGS_BASE, guid=UNDEF, lista=LISTA_BOA)], ERRO),
+    ("validarArgs", [_com(_ARGS_BASE, lista=_com(LISTA_BOA, guid=UNDEF))], ERRO),
+    ("validarArgs", [_com(_ARGS_BASE, guid="xyz-9", lista=LISTA_BOA)], ERRO),
+    ("validarArgs", [_com(_ARGS_BASE, lista=_com(LISTA_BOA, guid="-x"))], ERRO),
+    # A17: em Python False == 0 e True == 1; o JS compara com ===
+    ("validarArgs", [_com(_ARGS_BASE, lista=LISTA_BOA, inicio=False)], ERRO),
+    ("validarArgs", [_com(_ARGS_BASE, lista=_com(LISTA_BOA, ids=["101"], returned=1,
+                                                 total=1), quantos=True)], ERRO),
 ]
 
 
@@ -647,9 +863,13 @@ function respostaOk(rot, prompt) {
     const concedido = Number(t[n + 1]);
     const ids = t.slice(n + 2);
     st.concessoes[rot.split(':')[1]] = concedido;
-    return { versao: 1, pedidos: Math.min(ids.length, concedido), orcamento: concedido,
-      parada: null, sinalServidor: null, erro: null, codigo: 0,
-      itens: ids.map((id) => ({ id, estado: 'ok' })) };
+    // Como o programa: um pedido por imagem ate a concessao; o resto fica pendente.
+    const feitos = Math.min(ids.length, concedido);
+    return { versao: 1, tipo: 'alta', pedidos: feitos, orcamento: concedido,
+      parada: feitos < ids.length ? 'orcamento' : null, sinalServidor: null, erro: null,
+      codigo: feitos < ids.length ? 11 : 0,
+      itens: ids.map((id, n) => (n < feitos ? { id, estado: 'ok', tentativas: 1 }
+        : { id, estado: 'pendente', tentativas: 0 })) };
   }
   if (rot.startsWith('ler:')) {
     const linhas = prompt.split('\n');
@@ -737,17 +957,22 @@ def ids_seq(n, primeiro=1001):
     return [str(primeiro + i) for i in range(n)]
 
 
-def lista_de(ids, inicio=0, total=None):
-    return {"fromIndex": inicio, "total": len(ids) + inicio if total is None else total,
-            "returned": len(ids), "ids": ids, "conferencia": fnv(ids)}
+def lista_de(ids, inicio=0, total=None, guid="abc-123"):
+    total = len(ids) + inicio if total is None else total
+    return {"guid": guid, "fromIndex": inicio, "total": total, "returned": len(ids),
+            "ids": ids, "conferencia": conf(guid, inicio, total, ids)}
 
+
+# Lote 0 com 3 tentativas por imagem: 36 pedidos que batem com a soma das tentativas.
+LOTE0_COM_36_PEDIDOS = {"pedidos": 36, "itens": [{"id": x, "estado": "ok", "tentativas": 3}
+                                                 for x in ids_seq(12)]}
 
 ALVO_CEN = {"nome": "Alvo Exemplo", "naturalidade": "Lugar-X", "anoEvento": None,
             "margemAnos": 5, "conjuge": None}
 
 
 def args_de(ids=None, **kw):
-    a = {"lista": lista_de(ids if ids is not None else ids_seq(30)),
+    a = {"guid": "abc-123", "lista": lista_de(ids if ids is not None else ids_seq(30)),
          "pasta": "C:\\dados\\livro 1", "raizSkill": "C:\\skill", "alvo": ALVO_CEN}
     a.update(kw)
     return a
@@ -816,7 +1041,7 @@ def test_c2b_pico_de_leitores_e_o_tamanho_do_bloco(ling):
 @pytest.mark.parametrize("ling", LINGUAGENS)
 def test_c3_concessao_nunca_passa_do_saldo(ling):
     r = cenario(ling, {"args": args_de(ids_seq(480), orcamento=120),
-                       "baixar": {"0": {"$mesclar": {"pedidos": 36}}},
+                       "baixar": {"0": {"$mesclar": LOTE0_COM_36_PEDIDOS}},
                        "politica": "baixar_primeiro"})
     st, res = r["st"], r["resultado"]
     concessoes = [st["concessoes"][str(i)] for i in range(len(st["concessoes"]))]
@@ -916,7 +1141,7 @@ def test_c7_lista_com_conferencia_errada_lanca_sem_baixar(ling):
 @pytest.mark.parametrize("ling", LINGUAGENS)
 @pytest.mark.parametrize("mudanca", [{"leitores": 0}, {"leitores": NAN}, {"leitores": "2"},
                                      {"leitores": 2.5}, {"leitores": INF},
-                                     {"pasta": "dados\\livro"}, {"lista": None},
+                                     {"pasta": "dados\\livro"}, {"guid": None},
                                      {"orcamento": 0}, {"alvo": {"nome": ""}}])
 def test_c7_args_invalidos_lancam_sem_agente(ling, mudanca):
     r = cenario(ling, {"args": args_de(**mudanca), "politica": "baixar_primeiro"})
@@ -924,13 +1149,12 @@ def test_c7_args_invalidos_lancam_sem_agente(ling, mudanca):
 
 
 @pytest.mark.parametrize("ling", LINGUAGENS)
-def test_c9_lista_vazia_da_resultado_vazio_sem_agentes(ling):
+def test_c9_lista_vazia_e_recusada_sem_agentes(ling):
+    # Antes devolvia coberturaCompleta sem nada lido (livro sem imagens, janela fora do
+    # livro ou listagem que falhou).
     r = cenario(ling, {"args": args_de([]), "politica": "baixar_primeiro"})
-    res = r["resultado"]
-    assert r["erro"] is None and r["st"]["agentes"] == 0
-    assert res["lotes"] == [] and res["candidatos"] == [] and res["paginas"] == []
-    assert res["janela"] == {"inicio": 0, "quantos": 0, "total": 0, "cobreLivro": True}
-    assert res["orcamento"] == {"teto": 120, "pedidos": 0}
+    assert r["erro"] and "lista vazia" in r["erro"]
+    assert r["st"]["agentes"] == 0
 
 
 @pytest.mark.parametrize("ling", LINGUAGENS)
@@ -938,6 +1162,7 @@ def test_leitor_restrito_e_prompt_do_leitor(ling):
     r = cenario(ling, {"args": args_de(agenteLeitor="leitor-folios", guid="abc-123"),
                        "politica": "baixar_primeiro"})
     st = r["st"]
+    assert rotulos(st, "ler:") and rotulos(st, "baixar:"), "sem agentes o laco nao prova nada"
     for rot, prompt in st["prompts"].items():
         if rot.startswith("ler:"):
             assert "curl" not in prompt and "http" not in prompt.lower()
@@ -947,6 +1172,158 @@ def test_leitor_restrito_e_prompt_do_leitor(ling):
     if ling == "js":
         assert all(st["opcoes"][k]["agentType"] == ("leitor-folios" if k.startswith("ler:")
                                                      else None) for k in st["opcoes"])
+
+
+# --------------------------------------------------------------------------- #
+# Reparos de 18/12/2026 (revisao adversarial): A1, A2, A4, A11, A13
+# --------------------------------------------------------------------------- #
+def _lote_parcial(ids, feitos, parada, codigo, falhou=None, sinal=None, erro=None):
+    """Retorno do download-lote com `feitos` ok, `falhou` (um id) e o resto pendente."""
+    itens = []
+    for n, x in enumerate(ids):
+        if x == falhou:
+            itens.append({"id": x, "estado": "falhou", "tentativas": 1,
+                          "erro": "HTTP %s ao baixar fileId=%s" % (
+                              "403" if codigo == 12 else "404", x)})
+        elif n < feitos or (parada is None and n >= feitos):
+            itens.append({"id": x, "estado": "ok", "tentativas": 1})
+        else:
+            itens.append({"id": x, "estado": "pendente", "tentativas": 0})
+    pedidos = sum(i["tentativas"] for i in itens)
+    return {"versao": 1, "tipo": "alta", "pedidos": pedidos, "orcamento": 36,
+            "parada": parada, "sinalServidor": sinal, "erro": erro, "codigo": codigo,
+            "itens": itens}
+
+
+CEN_INTERROMPIDO = {"args": args_de(), "politica": "baixar_primeiro",
+                    "baixar": {"1": {"$literal": _lote_parcial(ids_seq(12, 1013), 5,
+                                                               "interrompido", 130)}}}
+CEN_ERRO_DISCO = {"args": args_de(), "politica": "baixar_primeiro",
+                  "baixar": {"1": {"$literal": _lote_parcial(ids_seq(12, 1013), 5, "erro", 1)}}}
+CEN_403_NO_MEIO = {"args": args_de(), "politica": "baixar_primeiro",
+                   "baixar": {"1": {"$literal": _lote_parcial(ids_seq(12, 1013), 3, "servidor",
+                                                              12, falhou="1016",
+                                                              sinal="403")}}}
+CEN_403_NA_ULTIMA = {"args": args_de(ids_seq(24)), "politica": "baixar_primeiro",
+                     "baixar": {"1": {"$literal": _lote_parcial(ids_seq(12, 1013), 11,
+                                                                "servidor", 12, falhou="1024",
+                                                                sinal="403")}}}
+CEN_ZERO_PEDIDOS = {"args": args_de(), "politica": "baixar_primeiro",
+                    "baixar": {"0": {"$mesclar": {"pedidos": 0}}}}
+CEN_404_PERMANENTE = {"args": args_de(lista=lista_de(ids_seq(24), total=100)),
+                      "politica": "baixar_primeiro",
+                      "baixar": {"0": {"$literal": _lote_parcial(ids_seq(12), 12, None, 10,
+                                                                 falhou="1005")}}}
+CEN_ERRO_NO_INICIO = {"args": args_de(), "politica": "baixar_primeiro",
+                      "baixar": {"1": {"$literal": _lote_parcial(
+                          ids_seq(12, 1013), 0, "erro", 1,
+                          erro="erro de disco em 'C:\\dados\\livro 1': sem espaco")}}}
+
+
+def _pagina_com(ident, nome, naturalidade):
+    return {"fileId": ident, "estado": "lida", "folio": "", "anoCabecalho": None, "notas": "",
+            "assentos": [{"tipoAssento": "batismo", "transcricao": "assento " + ident,
+                          "pessoas": [{"nome": nome, "naturalidade": naturalidade}],
+                          "isAlvo": "nao", "isHomonimo": "nao", "confianca": "media",
+                          "notas": ""}]}
+
+
+CEN_HOMONIMO_FORA_DOS_CANDIDATOS = {
+    "args": args_de(ids_seq(12)), "politica": "baixar_primeiro",
+    "ler": {"0": {"$literal": {"paginas": [_pagina_com("1001", "Joao Teste", "Lugar-A"),
+                                           _pagina_com("1002", "Joao Teste", "Lugar-B")]}}}}
+
+
+@pytest.mark.parametrize("ling", LINGUAGENS)
+@pytest.mark.parametrize("spec, motivo", [(CEN_INTERROMPIDO, "interrompido"),
+                                          (CEN_ERRO_DISCO, "erro")],
+                         ids=["interrompido", "erro"])
+def test_c10_interrupcao_ou_erro_do_programa_suspende_os_downloads(ling, spec, motivo):
+    # A1: antes o maestro so parava por sinal do servidor e seguia para o lote 2.
+    r = cenario(ling, spec)
+    st, res = r["st"], r["resultado"]
+    assert r["erro"] is None
+    assert rotulos(st, "baixar:") == ["baixar:0", "baixar:1"], "nenhum download depois"
+    assert res["parada"] == {"motivo": motivo, "sinal": None, "lote": 1}
+    assert res["cobertura"]["naoDespachadas"] == ids_seq(7, 1018) + ids_seq(6, 1025)
+    assert res["orcamento"]["pedidos"] == 12 + 5
+    assert any("downloads suspensos" in m for m in res["problemas"])
+    assert res["proximoInicio"] == 17
+
+
+@pytest.mark.parametrize("ling", LINGUAGENS)
+def test_c11_relato_de_zero_pedidos_com_tudo_baixado_e_invalido(ling):
+    # A2: "pedidos: 0" com os itens ok passava e o orcamento nao era debitado.
+    r = cenario(ling, CEN_ZERO_PEDIDOS)
+    res = r["resultado"]
+    assert r["erro"] is None
+    assert res["parada"] == {"motivo": "retorno_invalido", "sinal": None, "lote": 0}
+    assert res["orcamento"]["pedidos"] == 36, "debita a concessao inteira"
+    assert rotulos(r["st"], "baixar:") == ["baixar:0"]
+
+
+@pytest.mark.parametrize("ling", LINGUAGENS)
+def test_c12_imagem_que_falhou_vai_para_pendencias_com_indice(ling):
+    # A11: o 403 deixa 1016 em falhaDownload. A janela continua em 1017 (proximoInicio)
+    # e 1016 sai em `pendencias`, com o indice absoluto e o erro do programa.
+    res = cenario(ling, CEN_403_NO_MEIO)["resultado"]
+    assert res["parada"] == {"motivo": "servidor", "sinal": "403", "lote": 1}
+    assert res["cobertura"]["falhaDownload"] == ["1016"]
+    assert res["proximoInicio"] == 16
+    assert res["pendencias"] == [{"fileId": "1016", "indice": 15, "tipo": "falhaDownload",
+                                  "erro": "HTTP 403 ao baixar fileId=1016"}]
+    # 403 na ultima imagem do livro: a janela acabou, mas a pendencia nao some.
+    res = cenario(ling, CEN_403_NA_ULTIMA)["resultado"]
+    assert res["janela"]["cobreLivro"] is True
+    assert res["cobertura"]["coberturaCompleta"] is False
+    assert res["proximoInicio"] is None
+    assert [q["indice"] for q in res["pendencias"]] == [23]
+
+
+@pytest.mark.parametrize("ling", LINGUAGENS)
+def test_c15_404_permanente_nao_prende_a_janela(ling):
+    # Com proximoInicio na imagem que falhou, um 404 permanente fazia toda rodada
+    # recomecar nele. Agora a janela avanca e o 404 fica em pendencias.
+    r = cenario(ling, CEN_404_PERMANENTE)
+    res = r["resultado"]
+    assert res["parada"] is None, "codigo 10 (falha isolada) nao para a rodada"
+    assert rotulos(r["st"], "baixar:") == ["baixar:0", "baixar:1"]
+    assert res["proximoInicio"] == 24
+    assert res["pendencias"] == [{"fileId": "1005", "indice": 4, "tipo": "falhaDownload",
+                                  "erro": "HTTP 404 ao baixar fileId=1005"}]
+
+
+@pytest.mark.parametrize("ling", LINGUAGENS)
+def test_c16_erro_no_inicio_do_lote_nao_debita_nem_vira_falha(ling):
+    # O programa agora devolve o lote inteiro como pendente quando falha antes do
+    # primeiro pedido (pasta, registo): 0 pedidos, parada "erro", mensagem preservada.
+    r = cenario(ling, CEN_ERRO_NO_INICIO)
+    res = r["resultado"]
+    assert res["parada"] == {"motivo": "erro", "sinal": None, "lote": 1}
+    assert res["orcamento"]["pedidos"] == 12
+    assert res["cobertura"]["falhaDownload"] == []
+    assert res["cobertura"]["naoDespachadas"] == ids_seq(18, 1013)
+    assert any("sem espaco" in m for m in res["problemas"])
+
+
+@pytest.mark.parametrize("ling", LINGUAGENS)
+def test_c13_nota_de_homonimo_fica_nas_paginas(ling):
+    # A13: a nota ia so para as copias achatadas e sumia quando o assento nao era candidato.
+    res = cenario(ling, CEN_HOMONIMO_FORA_DOS_CANDIDATOS)["resultado"]
+    assert res["candidatos"] == [], "nenhum dos dois e o ALVO"
+    notas = {p["fileId"]: p["assentos"][0]["notas"] for p in res["paginas"]}
+    assert notas == {"1001": NOTA, "1002": NOTA}
+
+
+@pytest.mark.parametrize("ling", LINGUAGENS)
+def test_c14_lista_de_outro_livro_lanca_sem_baixar(ling):
+    # A4: o agente de listagem devolve a lista (com conferencia certa) de OUTRO livro.
+    args = args_de(guid="abc-123", quantos=30)
+    del args["lista"]
+    outra = lista_de(ids_seq(30), guid="xyz-9")
+    r = cenario(ling, {"args": args, "politica": "baixar_primeiro", "listar": outra})
+    assert r["erro"] and "outro livro" in r["erro"]
+    assert rotulos(r["st"], "baixar:") == []
 
 
 # --------------------------------------------------------------------------- #
@@ -981,9 +1358,13 @@ def _resposta_ok(rot, prompt, spec, st):
         concedido = int(t[n + 1])
         ids = t[n + 2:]
         st["concessoes"][rot.split(":")[1]] = concedido
-        return {"versao": 1, "pedidos": min(len(ids), concedido), "orcamento": concedido,
-                "parada": None, "sinalServidor": None, "erro": None, "codigo": 0,
-                "itens": [{"id": i, "estado": "ok"} for i in ids]}
+        feitos = min(len(ids), concedido)
+        return {"versao": 1, "tipo": "alta", "pedidos": feitos, "orcamento": concedido,
+                "parada": "orcamento" if feitos < len(ids) else None, "sinalServidor": None,
+                "erro": None, "codigo": 11 if feitos < len(ids) else 0,
+                "itens": [{"id": x, "estado": "ok", "tentativas": 1} if n < feitos
+                          else {"id": x, "estado": "pendente", "tentativas": 0}
+                          for n, x in enumerate(ids)]}
     if rot.startswith("ler:"):
         linhas = prompt.split("\n")
         alvo = json.loads(linhas[linhas.index("<<<ALVO") + 1])
@@ -1115,7 +1496,7 @@ CENARIOS_ESPELHO = {
     "prototipo_4_leitores_ler": {"args": args_de(ids_seq(480), orcamento=120, leitores=4),
                                  "politica": "ler_primeiro"},
     "c3_concessao": {"args": args_de(ids_seq(480), orcamento=120),
-                     "baixar": {"0": {"$mesclar": {"pedidos": 36}}},
+                     "baixar": {"0": {"$mesclar": LOTE0_COM_36_PEDIDOS}},
                      "politica": "baixar_primeiro"},
     "c4_lixo": {"args": args_de(), "baixar": {"1": {"$literal": "lixo"}},
                 "politica": "ler_primeiro"},
@@ -1131,7 +1512,15 @@ CENARIOS_ESPELHO = {
                                                        quantos=12).items() if k != "lista"},
                     "listar": lista_de(ids_seq(12), inicio=24, total=100),
                     "politica": "baixar_primeiro"},
-    "c9_vazia": {"args": args_de([]), "politica": "baixar_primeiro"},
+
+    "c10_interrompido": CEN_INTERROMPIDO,
+    "c10_erro": CEN_ERRO_DISCO,
+    "c11_zero_pedidos": CEN_ZERO_PEDIDOS,
+    "c12_403_no_meio": CEN_403_NO_MEIO,
+    "c12_403_na_ultima": CEN_403_NA_ULTIMA,
+    "c13_homonimo": CEN_HOMONIMO_FORA_DOS_CANDIDATOS,
+    "c15_404_permanente": CEN_404_PERMANENTE,
+    "c16_erro_no_inicio": CEN_ERRO_NO_INICIO,
 }
 
 
@@ -1156,13 +1545,14 @@ def test_js_e_python_tem_o_mesmo_resultado_e_a_mesma_agenda(nome):
 @precisa_node
 def test_n11_esquemas_fases_e_constantes_iguais():
     js = node("const api = definicoes(['ESQUEMAS', 'FASES', 'ALVO_EXEMPLO', 'ESTADOS_DOWNLOAD', "
-              "'ESTADOS_PAGINA', 'PYTHONS', 'ESPACOS', 'NOTA_HOMONIMO', 'meta']);"
+              "'ESTADOS_PAGINA', 'PYTHONS', 'ESPACOS', 'NOTA_HOMONIMO', 'JUIZOS', "
+              "'CODIGO_DA_PARADA', 'meta']);"
               "sair(api);", {})
     py = definicoes_py()
     assert js["ESQUEMAS"] == py["ESQUEMAS"]
     assert js["FASES"] == py["FASES"] == [f["title"] for f in js["meta"]["phases"]]
     for nome in ("ALVO_EXEMPLO", "ESTADOS_DOWNLOAD", "ESTADOS_PAGINA", "PYTHONS", "ESPACOS",
-                 "NOTA_HOMONIMO"):
+                 "NOTA_HOMONIMO", "JUIZOS", "CODIGO_DA_PARADA"):
         assert js[nome] == py[nome], nome
     # O espaco aparado tem de ser o do String.prototype.trim do JS.
     assert node("sair(' \\t\\n\\u000b\\f\\r\\u00a0\\u1680\\u2000\\u2001\\u2002\\u2003\\u2004"
