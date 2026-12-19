@@ -271,9 +271,9 @@ def _get_json(session, url, params=None, delay=DEFAULT_DELAY):
     GET que devolve JSON, com timeout e uma retentativa educada em 429/5xx.
     Levanta DigitarqError (nunca SystemExit: o modulo tem de ser importavel).
     """
-    # O tempo antes de uma nova tentativa nao depende do --delay: com --delay 0 ele
-    # comecava em 0 e dobrava para 0, e as tentativas em 429/5xx saiam em sequencia,
-    # justamente quando o servidor pedia calma.
+    # O tempo antes de uma nova tentativa comeca no --delay, mas nunca abaixo de
+    # ESPERA_MINIMA_RETENTATIVA: com --delay 0 ele comecava em 0 e dobrava para 0, e as
+    # tentativas em 429/5xx saiam em sequencia, justamente quando o servidor pedia calma.
     espera = max(delay, ESPERA_MINIMA_RETENTATIVA)
     ultimo = ""
     for tentativa in range(1, MAX_RETRIES + 1):

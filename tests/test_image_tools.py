@@ -162,9 +162,11 @@ def test_ligacao_que_cai_a_meio_e_erro_sem_traceback(servidor_que_corta, tmp_pat
     # Antes: http.client.IncompleteRead (que nao e OSError) escapava do main() e saia
     # traceback em vez da linha ERRO: e do codigo 2.
     destino = tmp_path / "trunc.jpg"
-    assert it.main(["download", "--url", servidor_que_corta, "-o", str(destino)]) == 2
+    url = servidor_que_corta + "?token=SEGREDO"
+    assert it.main(["download", "--url", url, "-o", str(destino)]) == 2
     err = capsys.readouterr().err
     assert err.startswith("ERRO: download incompleto")
+    assert "SEGREDO" not in err, "a parte da URL com a chave nao vai para a mensagem"
     assert list(tmp_path.iterdir()) == []
 
 

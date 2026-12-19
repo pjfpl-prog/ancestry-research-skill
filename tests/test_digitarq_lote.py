@@ -1179,8 +1179,9 @@ def test_p18_memoria_insuficiente_e_erro_local_e_para(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------- #
 # P19 (issue #2): espera minima entre tentativas e ligacao que cai a meio
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("delay", [0.0, 0.5])
-def test_p19_delay_zero_nao_zera_a_espera_entre_tentativas(delay, monkeypatch):
+@pytest.mark.parametrize("delay, esperas", [(0.0, [1.0, 2.0]), (0.5, [1.0, 2.0]),
+                                            (5.0, [5.0, 10.0])])
+def test_p19_delay_zero_nao_zera_a_espera_entre_tentativas(delay, esperas, monkeypatch):
     # Antes: com --delay 0, a espera comecava em 0 e dobrava para 0, e as tres
     # tentativas em 429 saiam em sequencia, justamente quando o servidor pedia calma.
     dormidas = []
@@ -1189,7 +1190,9 @@ def test_p19_delay_zero_nao_zera_a_espera_entre_tentativas(delay, monkeypatch):
     with pytest.raises(digitarq.DigitarqError):
         digitarq._get_json(sessao, "u", delay=delay)
     assert sessao.pedidos == digitarq.MAX_RETRIES
-    assert dormidas == [1.0, 2.0]
+    # Piso de 1 s quando o --delay e menor; com --delay maior, vale o --delay (um piso
+    # fixo de 1 s no lugar de max(delay, 1.0) falharia o caso de 5 s).
+    assert dormidas == esperas
 
 
 def test_p19_erro_de_rede_tambem_espera_o_piso(monkeypatch):
@@ -1209,14 +1212,21 @@ def test_p19_erro_de_rede_tambem_espera_o_piso(monkeypatch):
     assert dormidas == [1.0, 2.0]
 
 
-@pytest.fixture
-def servidor_que_corta():
+@pytest.fixture(params=["pequeno", "grande"])
+def servidor_que_corta(request):
     """Servidor HTTP local (127.0.0.1) que anuncia o corpo inteiro e fecha a ligacao
-    a meio, como o teste do Marcos na issue #2."""
+    a meio, como o teste do Marcos na issue #2. "pequeno" cabe no primeiro bloco de 64
+    KB; "grande" (300 KB cortado em 200 KB) faz a falha cair nos blocos seguintes, onde
+    a mensagem antiga dizia "erro ao gravar"."""
     import http.server
     import threading
 
-    corpo = jpeg_bom(14400)
+    if request.param == "pequeno":
+        corpo = jpeg_bom(14400)
+        envia = len(corpo) // 2
+    else:
+        corpo = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + b"\x00" * 300000
+        envia = 200000
 
     class Tratador(http.server.BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802 - nome imposto pelo http.server
@@ -1224,7 +1234,7 @@ def servidor_que_corta():
             self.send_header("Content-Type", "image/jpeg")
             self.send_header("Content-Length", str(len(corpo)))
             self.end_headers()
-            self.wfile.write(corpo[:len(corpo) // 2])
+            self.wfile.write(corpo[:envia])
             self.wfile.flush()
             self.close_connection = True
 

@@ -168,6 +168,14 @@ def _apply_zoom(im: "Image.Image", zoom: float) -> "Image.Image":
 # Operacoes                                                                    #
 # --------------------------------------------------------------------------- #
 
+def _url_para_mensagem(url: str) -> str:
+    """A URL sem a parte depois de '?' e de '#': numa URL assinada e ali que vai a
+    chave de acesso, e a mensagem de erro acaba em logs."""
+    from urllib.parse import urlsplit, urlunsplit
+    p = urlsplit(url)
+    return urlunsplit((p.scheme, p.netloc, p.path, "", ""))
+
+
 def download(source: str, out: str, *, is_file_id: bool = False,
              thumb: bool = False, timeout: float = 60.0) -> str:
     """Baixa uma imagem.
@@ -199,14 +207,14 @@ def download(source: str, out: str, *, is_file_id: bool = False,
     except http.client.HTTPException as exc:
         # A ligacao que cai a meio levanta IncompleteRead, que herda de HTTPException
         # e nao de OSError: o main() nao o apanhava e saia traceback em vez de "ERRO:".
-        raise RuntimeError("download incompleto de %s (%s); nada foi gravado" % (url, exc)) \
-            from None
+        raise RuntimeError("download incompleto de %s (%s); nada foi gravado"
+                           % (_url_para_mensagem(url), exc)) from None
     clen = cabecalhos.get("Content-Length") if cabecalhos is not None else None
     codificado = cabecalhos.get("Content-Encoding") if cabecalhos is not None else None
     if clen is not None and not codificado and str(clen).strip().isdigit() \
             and int(clen) != len(data):
         raise RuntimeError("download incompleto de %s: %d de %s bytes anunciados; nada foi "
-                           "gravado" % (url, len(data), str(clen).strip()))
+                           "gravado" % (_url_para_mensagem(url), len(data), str(clen).strip()))
     if not data:
         raise RuntimeError("download vazio (0 bytes) - verifique o fileId/url")
 
