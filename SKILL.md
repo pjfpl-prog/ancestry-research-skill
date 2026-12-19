@@ -151,7 +151,8 @@ da skill: `<python-do-venv> <pasta-da-skill>/scripts/digitarq.py ...` (onde `pyt
   vazia é ambígua), `pdf` da edição, `paginas` pelo OCR
   embutido (declara a palavra usada), `extrair` página/recortes (declara truncamento), `dpi`.
   O mapa de títulos vem do navegador; OCR acha, a imagem prova. [Guia](references/18-hemeroteca-bn.md).
-- `scripts/image_tools.py`: crop, enhance, folio e split em derivados.
+- `scripts/image_tools.py`: crop, enhance, folio e split em derivados, um por página (o nome
+  sai da entrada); nunca grava por cima do original, nem de derivado existente sem `--force`.
 - `scripts/gedcom_audit.py`: auditoria somente leitura de exportação, não prova genealógica.
 - `scripts/notify.py`: opcional, apenas para destino autorizado e autenticação protegida.
 - [GEDCOM](references/07-gedcom.md) é opcional; [Inquisição](references/05-inquisicao-cristao-novo.md)
