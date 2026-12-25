@@ -1263,3 +1263,17 @@ def test_filhos_do_mesmo_ano_nao_dependem_da_ordem(tmp_path, ordem):
         pessoa("@I2@", ordem[0], extra="1 FAMC @F1@\n"),
         pessoa("@I3@", ordem[1], extra="1 FAMC @F1@\n"), FAMILIA % "1 CHIL @I3@\n"))
     assert [b["id"] for b in rep["birt_as_death"]] == ["@I1@"]
+
+
+@pytest.mark.parametrize("linha", ["2 CONT \u00a0", "2 CONC \u00a0", "2 CONC \u0085"])
+def test_espaco_inseparavel_no_fim_nao_impede_a_correcao(tmp_path, linha):
+    """A metade de letra guardada num CONC nao pode estragar um nome ja inteiro."""
+    rep = auditar(tmp_path, gedcom("0 @I1@ INDI\n1 NAME JOS\u00c3\u2030\n%s\n" % linha))
+    assert [m["suggested"] for m in rep["mojibake"]] == ["JOS\u00c9"]
+
+
+def test_lugar_so_com_espaco_inseparavel_nao_esconde_o_seguinte():
+    lugar = "2 PLAC\n3 CONC \u00a0\n2 PLAC Porto\n"
+    indis, fams, _ = ga.parse("0 @I1@ INDI\n1 BIRT\n2 DATE 1900\n" + lugar
+                              + "0 @F1@ FAM\n1 MARR\n2 DATE 1900\n" + lugar)
+    assert (indis["@I1@"].birt_place, fams["@F1@"].marr_place) == ("Porto", "Porto")

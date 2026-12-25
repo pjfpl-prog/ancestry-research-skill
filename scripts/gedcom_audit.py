@@ -373,7 +373,10 @@ def _reler_como_utf8(s: str) -> Optional[str]:
     try:
         return bytes(out).decode("utf-8")
     except UnicodeDecodeError:
-        return None
+        # Um U+00A0 ou U+0085 a mais no fim nao e metade de letra nenhuma: e
+        # espaco, e nao pode impedir a correcao do resto.
+        aparado = s.rstrip()
+        return _reler_como_utf8(aparado) if aparado != s else None
 
 
 def is_mojibake(s: str) -> bool:
@@ -672,7 +675,7 @@ def parse_lines(text: str) -> list:
         # linha seguinte for um CONC, sao devolvidos na juncao.
         # So espaco e tabulacao: U+0085 e U+00A0 podem ser metade de uma letra.
         # Num CONC, a metade pode ate ser o pedaco inteiro.
-        value = bruto.rstrip(" \t") if bruto.strip() or tag in ("CONC", "CONT") else ""
+        value = bruto.rstrip(" \t") if bruto.strip() or tag == "CONC" else ""
         out.append(GedLine(level, tag, xref, value, i, bruto[len(value):]))
     return out
 
@@ -809,7 +812,7 @@ def parse(text: str) -> tuple:
                 elif ln.level == 2 and cur_ev is not None:
                     if ln.tag == "DATE" and not cur_ev.date:
                         cur_ev.date = ln.value
-                    elif ln.tag == "PLAC" and not cur_ev.place:
+                    elif ln.tag == "PLAC" and not cur_ev.place.strip():
                         cur_ev.place = ln.value
                         cont_alvo = (cur_ev, "place")
             continue
@@ -841,7 +844,7 @@ def parse(text: str) -> tuple:
             elif ln.level == 2 and cur_event == "MARR":
                 if ln.tag == "DATE" and not cur_ev.date:
                     cur_ev.date = ln.value
-                elif ln.tag == "PLAC" and not cur_ev.place:
+                elif ln.tag == "PLAC" and not cur_ev.place.strip():
                     cur_ev.place = ln.value
                     cont_alvo = (cur_ev, "place")
             continue
