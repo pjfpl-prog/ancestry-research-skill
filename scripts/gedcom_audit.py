@@ -10,6 +10,9 @@ parents, but are excluded from biological age checks. Approximate dates support
 warnings, not categorical impossibility. These distinctions prevent the auditor
 from inventing ancestry or turning uncertain dates into contradictions.
 
+The file is decoded as its HEAD declares (1 CHAR), ANSEL included; a header that
+disagrees with the bytes is reported, never silently obeyed or silently ignored.
+
 Uses only the Python standard library; run --help for output and --walls options.
 Source comments are ASCII; names and input data retain their original encoding.
 """
@@ -19,7 +22,8 @@ import argparse
 import json
 import re
 import sys
-from dataclasses import dataclass, field
+import unicodedata
+from dataclasses import dataclass, field, replace
 from typing import Optional
 
 # Sequencias tipicas de mojibake (UTF-8 lido como latin-1/cp1252).
@@ -30,28 +34,306 @@ class GedcomError(Exception):
     """Ficheiro ilegivel ou que nao parece ser um GEDCOM."""
 
 
+# O mesmo par, mas com o segundo byte na faixa 0x80-0x9F lido como cp1252. E
+# onde caem as MAIUSCULAS acentuadas (C3 89 = E agudo, C3 87 = C cedilha,
+# C3 83 = A til): o cp1252 mostra esses bytes como pontuacao, fora da classe de
+# MOJIBAKE_RE, e por isso um apelido em maiusculas nunca era apontado.
+# Parte dessa pontuacao pode vir depois de um A-til LEGITIMO (aspas, travessao,
+# reticencias, a cruz de obito): esse par so conta quando o campo inteiro se
+# rele como UTF-8 (ver is_mojibake). O resto (por mil, cruz dupla, florim...)
+# nao tem o que fazer ali e basta sozinho.
+_CP1252_ALTO = bytes(range(0x80, 0xA0)).decode("cp1252", errors="ignore")
+_PONTUACAO_LEGITIMA = "\u2018\u2019\u201c\u201d\u2013\u2014\u2026\u2020\u2022\u2039\u203a"
+MOJIBAKE_MAIUSCULA_RE = re.compile("[\u00c3\u00c2][%s]" % re.escape(
+    "".join(c for c in _CP1252_ALTO if c not in _PONTUACAO_LEGITIMA)))
+MOJIBAKE_AMBIGUO_RE = re.compile("[\u00c3\u00c2][%s]" % re.escape(_PONTUACAO_LEGITIMA))
+
+
 def _mojibake_score(text: str) -> int:
-    """Quantas sequencias suspeitas de mojibake o texto contem."""
-    return len(MOJIBAKE_RE.findall(text))
+    """Quantas sequencias suspeitas ha no texto. Menor = melhor.
+
+    Conta tambem os pares das maiusculas: sem eles, um UTF-8 valido com mojibake
+    gravado dentro perdia para a leitura cp1252, que o estragava outra vez.
+    """
+    return len(MOJIBAKE_RE.findall(text)) + len(MOJIBAKE_MAIUSCULA_RE.findall(text))
 
 
-def read_gedcom(path: str) -> tuple[str, str]:
-    """Le o ficheiro escolhendo o encoding que produz menos mojibake.
+# --------------------------------------------------------------------------- #
+# ANSEL (ANSI/NISO Z39.47-1993), o encoding que o GEDCOM 5.5.1 da como preferido
+# --------------------------------------------------------------------------- #
+# Byte -> ponto de codigo Unicode. Os codigos e os nomes sao os das tabelas 5 e
+# 6 da norma, lida em 24/12/2026 em groups.niso.org (download/6450); os pontos
+# Unicode foram conferidos contra a tabela do pacote python-ansel, que segue a
+# da Library of Congress. O 0xCF (eszett) nao esta na norma: e do apendice C do
+# GEDCOM 5.5.1. Fica FORA o que nao esta nessas fontes (0xC7, 0xC8, 0xBE, 0xBF,
+# 0xCD, 0xCE): byte sem lugar na tabela vira U+FFFD e conta como anomalia.
+_ANSEL_ESPACADOS = {
+    0xA1: 0x0141, 0xA2: 0x00D8, 0xA3: 0x0110, 0xA4: 0x00DE, 0xA5: 0x00C6,
+    0xA6: 0x0152, 0xA7: 0x02B9, 0xA8: 0x00B7, 0xA9: 0x266D, 0xAA: 0x00AE,
+    0xAB: 0x00B1, 0xAC: 0x01A0, 0xAD: 0x01AF, 0xAE: 0x02BC, 0xB0: 0x02BB,
+    0xB1: 0x0142, 0xB2: 0x00F8, 0xB3: 0x0111, 0xB4: 0x00FE, 0xB5: 0x00E6,
+    0xB6: 0x0153, 0xB7: 0x02BA, 0xB8: 0x0131, 0xB9: 0x00A3, 0xBA: 0x00F0,
+    0xBC: 0x01A1, 0xBD: 0x01B0, 0xC0: 0x00B0, 0xC1: 0x2113, 0xC2: 0x2117,
+    0xC3: 0x00A9, 0xC4: 0x266F, 0xC5: 0x00BF, 0xC6: 0x00A1, 0xCF: 0x00DF,
+}
+# Diacriticos sem avanco: no ANSEL vem ANTES da letra que modificam.
+_ANSEL_COMBINANTES = {
+    0xE0: 0x0309, 0xE1: 0x0300, 0xE2: 0x0301, 0xE3: 0x0302, 0xE4: 0x0303,
+    0xE5: 0x0304, 0xE6: 0x0306, 0xE7: 0x0307, 0xE8: 0x0308, 0xE9: 0x030C,
+    0xEA: 0x030A, 0xEB: 0xFE20, 0xEC: 0xFE21, 0xED: 0x0315, 0xEE: 0x030B,
+    0xEF: 0x0310, 0xF0: 0x0327, 0xF1: 0x0328, 0xF2: 0x0323, 0xF3: 0x0324,
+    0xF4: 0x0325, 0xF5: 0x0333, 0xF6: 0x0332, 0xF7: 0x0326, 0xF8: 0x031C,
+    0xF9: 0x032E, 0xFA: 0xFE22, 0xFB: 0xFE23, 0xFE: 0x0313,
+}
 
-    Retorna (texto, encoding_usado). Tenta utf-16 (por BOM), utf-8-sig, utf-8,
-    cp1252, latin-1. O latin-1 nunca falha, e por isso e o ultimo recurso: sem
-    tentar os outros primeiro, um ficheiro UTF-16 seria lido como lixo e o
-    parser devolveria zero individuos sem dizer porque.
+
+def decode_ansel(raw: bytes) -> tuple[str, int]:
+    """Decodifica ANSEL. Devolve (texto em NFC, numero de anomalias).
+
+    Anomalia e o que um ANSEL verdadeiro nao tem: byte sem lugar na tabela, ou
+    diacritico que nao e seguido de letra. Os dois viram U+FFFD. Serve para
+    desconfiar do cabecalho: um ficheiro cp1252 que se declara ANSEL produz
+    anomalias logo no primeiro acento em fim de palavra. Mas zero anomalias NAO
+    valida o cabecalho: o "Joao" (com til) do cp1252 e tambem ANSEL valido, e
+    sai "Joo" com circunflexo. Os bytes nao permitem distinguir.
+
+    Vai linha a linha, e a linha so ASCII (quase todas) passa direta: guardar o
+    ficheiro inteiro caractere a caractere multiplicava a memoria.
+    """
+    out = []
+    anomalias = 0
+    for linha in raw.splitlines(keepends=True):
+        if linha.isascii():
+            out.append(linha.decode("ascii"))
+        else:
+            texto, n = _decode_ansel_linha(linha)
+            out.append(texto)
+            anomalias += n
+    return "".join(out), anomalias
+
+
+def _decode_ansel_linha(linha: bytes) -> tuple[str, int]:
+    """O diacritico e guardado ate chegar a letra base e escrito DEPOIS dela.
+
+    Com mais de um na mesma letra, a norma (4.2) manda escreve-los de cima para
+    baixo, e o Unicode empilha da letra para fora: os de CIMA sao invertidos, e
+    os de baixo ja vem na ordem certa. O diacritico sem letra nao pode ficar
+    solto no texto: o NFC colava-o a letra ANTERIOR e inventava um acento.
+    """
+    out: list[str] = []
+    pend: list[str] = []
+    anomalias = 0
+    for b in linha:
+        if b in _ANSEL_COMBINANTES:
+            pend.append(chr(_ANSEL_COMBINANTES[b]))
+            continue
+        if b < 0x80:
+            ch = chr(b)
+        elif b in _ANSEL_ESPACADOS:
+            ch = chr(_ANSEL_ESPACADOS[b])
+        else:
+            ch = "\ufffd"
+            anomalias += 1
+        if pend and ch.isalpha():
+            cima = [c for c in pend if unicodedata.combining(c) == 230]
+            out.append(ch)
+            out.extend(c for c in pend if c not in cima)
+            out.extend(reversed(cima))
+        else:
+            anomalias += 1 if pend else 0
+            out.extend("\ufffd" * len(pend))
+            out.append(ch)
+        pend = []
+    if pend:
+        anomalias += 1
+        out.extend("\ufffd" * len(pend))
+    return unicodedata.normalize("NFC", "".join(out)), anomalias
+
+
+# 1 CHAR -> codec. So os quatro valores do GEDCOM 5.5.1 (ANSEL, UTF-8, UNICODE,
+# ASCII) e os tres que os programas antigos escrevem. UNICODE sem BOM e ASCII
+# nao dizem como ler um byte acima de 0x7F, e por isso ficam de fora: caem na
+# heuristica, com aviso. O IBMPC e proibido pela especificacao justamente por
+# nao dizer a pagina de codigo; cp850 e a tentativa, e vai com aviso.
+_CODEC_DO_CHAR = {
+    "UTF-8": "utf-8",
+    "UTF8": "utf-8",
+    "ANSEL": "ansel",
+    "ANSI": "cp1252",
+    "IBMPC": "cp850",
+    "MACINTOSH": "mac_roman",
+}
+_LINHA_HEAD_RE = re.compile(rb"^(\d+)[ \t]+(\S+)(?:[ \t]+(.*))?$")
+
+
+@dataclass
+class Leitura:
+    """O texto de um GEDCOM e como se chegou a ele."""
+    text: str
+    encoding: str                 # codec efetivamente usado
+    declarado: str = ""           # valor de 1 CHAR no HEAD ("" se nao houver)
+    avisos: list = field(default_factory=list)
+
+
+def declared_charset(raw: bytes) -> str:
+    """Valor de `1 CHAR` dentro do HEAD, em maiusculas; "" se nao houver."""
+    no_head = False
+    for linha in re.split(rb"[\r\n]+", raw[:65536]):
+        m = _LINHA_HEAD_RE.match(linha.lstrip(b"\xef\xbb\xbf \t"))
+        if not m:
+            continue
+        nivel, tag = m.group(1), m.group(2).upper()
+        if nivel == b"0":
+            if tag != b"HEAD":
+                break  # o HEAD acabou: um CHAR mais abaixo nao e o do cabecalho
+            no_head = True
+        elif no_head and nivel == b"1" and tag == b"CHAR":
+            return (m.group(3) or b"").strip().decode("ascii", "replace").upper()
+    return ""
+
+
+def _declarado_no_texto(text: str) -> str:
+    """declared_charset para um ficheiro ja decodificado (UTF-16, forcado)."""
+    return declared_charset(text[:65536].encode("utf-8", "replace"))
+
+
+def _decodificar(raw: bytes, codec: str) -> tuple[str, list]:
+    """Decodifica com um codec ESCOLHIDO (declarado ou forcado), sem heuristica."""
+    if codec == "ansel":
+        text, anomalias = decode_ansel(raw)
+        avisos = []
+        if anomalias:
+            avisos.append(
+                "%d sequencia(s) invalida(s) em ANSEL (byte sem lugar na tabela, ou "
+                "diacritico sem letra a seguir). O ficheiro pode nao ser ANSEL: se os "
+                "nomes sairem trocados, repita com --encoding cp1252." % anomalias)
+        return text, avisos
+    try:
+        return raw.decode(codec), []
+    except LookupError:
+        raise GedcomError("encoding desconhecido: %r" % codec) from None
+    except UnicodeDecodeError as e:
+        raise GedcomError("o ficheiro nao e valido em %s: %s" % (codec, e)) from None
+
+
+def read_gedcom_info(path: str, encoding: Optional[str] = None) -> Leitura:
+    """Le o ficheiro e devolve o texto, o encoding usado, o declarado e os avisos.
+
+    Ordem: (1) `encoding` forcado por quem chama; (2) BOM de UTF-16; (3) o
+    `1 CHAR` do cabecalho; (4) a heuristica antiga (utf-8, cp1252, latin-1, o
+    que der menos mojibake), para quando o cabecalho nao diz ou nao serve.
+
+    A versao anterior nunca lia o `1 CHAR`: um ficheiro ANSEL, IBMPC ou
+    MACINTOSH passava por cp1252 sem um unico aviso, e todos os nomes
+    acentuados saiam trocados nos muros e nos duplicados.
+
+    O cabecalho tambem mente. Conteudo que nao e so ASCII e que e UTF-8 valido
+    de ponta a ponta e lido como UTF-8, diga o CHAR o que disser. Nao e prova
+    (dois simbolos seguidos em ANSEL podem formar UTF-8 valido), mas obedecer ao
+    cabecalho seria pior: um UTF-8 que se declara ANSEL decodifica sem uma unica
+    anomalia e com todos os nomes trocados. O aviso diz como forcar o outro. E
+    todo desacordo entre o declarado e o usado vira aviso.
     """
     with open(path, "rb") as fh:
         raw = fh.read()
 
+    if encoding:
+        codec = encoding.strip().lower()
+        if codec in ("utf-8", "utf8"):
+            codec = "utf-8-sig"  # aceita o ficheiro com e sem BOM
+        text, avisos = _decodificar(raw, codec)
+        return Leitura(text, codec, _declarado_no_texto(text), avisos)
+
     if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
         try:
-            return raw.decode("utf-16"), "utf-16"
+            text = raw.decode("utf-16")
         except UnicodeDecodeError:
             pass
+        else:
+            declarado = _declarado_no_texto(text)
+            avisos = []
+            if declarado not in ("", "UNICODE", "UTF-16"):
+                avisos.append("o cabecalho declara CHAR %s, mas o ficheiro e UTF-16 "
+                              "(tem BOM): lido como UTF-16." % declarado)
+            return Leitura(text, "utf-16", declarado, avisos)
 
+    declarado = declared_charset(raw)
+    codec = _CODEC_DO_CHAR.get(declarado)
+    so_ascii = raw.isascii()
+    avisos: list = []
+
+    if codec == "utf-8" or raw.startswith(b"\xef\xbb\xbf"):
+        # Declarado e valido: e UTF-8, tenha ou nao mojibake la dentro. A
+        # heuristica podia preferir o cp1252 num ficheiro duplamente codificado.
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            if raw.startswith(b"\xef\xbb\xbf"):
+                raw = raw[3:]
+                avisos.append("o ficheiro comeca com o BOM de UTF-8, mas ha bytes "
+                              "invalidos em UTF-8.")
+        else:
+            if (declarado and codec != "utf-8"
+                    and not (declarado == "ASCII" and text.isascii())):
+                avisos.append("o cabecalho declara CHAR %s, mas o ficheiro e UTF-8 "
+                              "(tem BOM): lido como UTF-8." % declarado)
+            return Leitura(text, "utf-8-sig", declarado, avisos)
+
+    if codec and codec != "utf-8":
+        utf8_valido = False
+        if not so_ascii:
+            try:
+                raw.decode("utf-8")
+                utf8_valido = True
+            except UnicodeDecodeError:
+                pass
+        if utf8_valido:
+            avisos.append(
+                "o cabecalho declara CHAR %s, mas o conteudo e UTF-8 valido: lido "
+                "como UTF-8. Se os nomes sairem trocados, repita com --encoding %s."
+                % (declarado, codec))
+            return Leitura(raw.decode("utf-8-sig"), "utf-8-sig", declarado, avisos)
+        try:
+            text, avisos_codec = _decodificar(raw, codec)
+        except GedcomError:
+            avisos.append(
+                "o cabecalho declara CHAR %s, mas o conteudo nao e valido nesse "
+                "encoding: o encoding foi escolhido por heuristica." % declarado)
+        else:
+            if codec == "cp850" and not so_ascii:
+                avisos_codec.append(
+                    "CHAR IBMPC nao diz a pagina de codigo (cp437, cp850, cp860...): "
+                    "lido como cp850. Confira os nomes acentuados; se sairem "
+                    "trocados, repita com --encoding cp437 ou --encoding cp860.")
+            return Leitura(text, codec, declarado, avisos + avisos_codec)
+
+    text, usado = _heuristica(raw)
+    if declarado and not so_ascii:
+        if codec == "utf-8":
+            avisos.append(
+                "o cabecalho declara CHAR %s, mas ha bytes invalidos em UTF-8: "
+                "lido como %s." % (declarado, usado))
+        elif codec is None:
+            avisos.append(
+                "o cabecalho declara CHAR %s, que nao diz como ler os bytes acima de "
+                "0x7F que o ficheiro tem: lido como %s, por heuristica."
+                % (declarado, usado))
+    return Leitura(text, usado, declarado, avisos)
+
+
+def read_gedcom(path: str) -> tuple[str, str]:
+    """Retorna (texto, encoding_usado). Ver read_gedcom_info, que tambem devolve
+    o encoding declarado e os avisos; esta forma fica para quem ja a chamava."""
+    leitura = read_gedcom_info(path)
+    return leitura.text, leitura.encoding
+
+
+def _heuristica(raw: bytes) -> tuple[str, str]:
+    """Escolhe, entre utf-8-sig, utf-8, cp1252 e latin-1, o que da menos mojibake.
+
+    E o ultimo recurso, para ficheiro sem `1 CHAR` aproveitavel. O latin-1
+    nunca falha, e por isso vem no fim.
+    """
     candidates = ("utf-8-sig", "utf-8", "cp1252", "latin-1")
     best_text: Optional[str] = None
     best_enc = "latin-1"
@@ -71,14 +353,59 @@ def read_gedcom(path: str) -> tuple[str, str]:
     return best_text, best_enc
 
 
-def fix_mojibake(s: str) -> str:
-    """Re-decodifica latin-1 -> utf-8 SO se o padrao mojibake estiver presente."""
-    if not MOJIBAKE_RE.search(s):
-        return s
+def _reler_como_utf8(s: str) -> Optional[str]:
+    """Desfaz a leitura errada: volta aos bytes e le-os como UTF-8.
+
+    Cada caractere volta ao byte que o cp1252 lhe da; os cinco bytes que o
+    cp1252 nao define (0x81, 0x8D, 0x8F, 0x90, 0x9D, onde caem o A e o I agudos
+    maiusculos) so existem pela via latin-1. None quando a cadeia tem um
+    caractere que nenhuma das duas vias produz, ou quando os bytes nao formam
+    UTF-8: nesse caso o texto nao e (so) mojibake.
+    """
+    out = bytearray()
+    for ch in s:
+        try:
+            out += ch.encode("cp1252")
+        except UnicodeEncodeError:
+            if ord(ch) > 0xFF:
+                return None
+            out.append(ord(ch))
     try:
-        return s.encode("latin-1").decode("utf-8")
-    except (UnicodeEncodeError, UnicodeDecodeError):
+        return bytes(out).decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def is_mojibake(s: str) -> bool:
+    """True quando o campo tem UTF-8 lido como latin-1/cp1252.
+
+    O par ambiguo so conta se o campo INTEIRO se rele como UTF-8: aspas curvas
+    de abertura soltas, por exemplo, provam que o texto foi lido certo.
+    """
+    if MOJIBAKE_RE.search(s) or MOJIBAKE_MAIUSCULA_RE.search(s):
+        return True
+    return bool(MOJIBAKE_AMBIGUO_RE.search(s)) and _reler_como_utf8(s) is not None
+
+
+def fix_mojibake(s: str) -> str:
+    """Sugere a leitura corrigida, SO se o padrao mojibake estiver presente.
+
+    A versao anterior fazia s.encode("latin-1"), que falha em qualquer
+    caractere do cp1252 fora do latin-1: a excecao era engolida e a "sugestao"
+    saia igual ao texto estragado. So se corrige o campo que se rele INTEIRO.
+    Em texto misto (parte certa, parte estragada) o campo e apontado e volta
+    como esta: trocar pares soltos estragaria texto certo, porque um A-til
+    maiusculo seguido de aspas angulares tambem forma um par.
+    """
+    if not is_mojibake(s):
         return s
+    inteiro = _reler_como_utf8(s)
+    if inteiro is None:
+        # Um U+00A0 ou U+0085 solto no fim nao e metade de letra nenhuma: e
+        # espaco, e nao pode impedir a correcao do resto. So aqui, e nao no
+        # is_mojibake: la faria apontar um par ambiguo que hoje passa.
+        inteiro = _reler_como_utf8(s.rstrip())
+    return s if inteiro is None else inteiro
 
 
 LINE_RE = re.compile(r"^\s*(\d+)\s+(@[^@]+@\s+)?(\S+)(?:\s(.*))?$")
@@ -87,18 +414,112 @@ MONTHS = {
     "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
     "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
 }
-# Qualificadores que tornam a data APROXIMADA ou um intervalo. Uma data assim
-# nao pode sustentar acusacao de impossibilidade: "BEF 1900" contra um obito em
-# 1890 e perfeitamente coerente (nasceu antes de 1900, e antes de 1890).
-APPROX_QUALIFIERS = ("ABT", "ABOUT", "BEF", "BEFORE", "AFT", "AFTER", "EST",
-                     "CAL", "FROM", "TO", "BET", "AND", "INT")
-QUALIFIER_RE = re.compile(r"\b(%s)\b" % "|".join(APPROX_QUALIFIERS), re.IGNORECASE)
-YEAR_RE = re.compile(r"\b(\d{3,4})\b")
+# So uma data EXATA sustenta acusacao de impossibilidade: "BEF 1900" contra um
+# obito em 1890 e perfeitamente coerente (nasceu antes de 1900, e antes de 1890).
+# A versao anterior tinha uma lista de qualificadores em ingles e tratava o
+# resto como exato: "cerca de 1780" e "c. 1899" davam "idade implausivel".
+# Agora a lista e a das formas EXATAS, e tudo o que nao couber nela (ABT, BEF,
+# BET..AND, "cerca de", "c.", "1890?", texto livre) so levanta suspeita. Errar
+# para esse lado custa uma linha na secao das suspeitas; errar para o outro
+# acusa de impossivel o que nao e. As formas:
+#   [dia] [mes] ano, com o mes abreviado ou por extenso, em ingles (o do GEDCOM)
+#       ou em portugues ("3 de maio de 1890"), e o calendario @#DGREGORIAN@ ou
+#       @#DJULIAN@ opcional;
+#   aaaa-mm[-dd];
+#   dd/mm/aaaa ou mm/dd/aaaa (tambem com ponto ou hifen, sempre o mesmo).
+# O dia e o mes tem de existir: "1890-95" costuma ser um intervalo, e
+# "00/00/1900" ou "31 FEB 1900" sao erro de quem escreveu.
+_MES = ("JAN(?:UARY)?|FEB(?:RUARY)?|MAR(?:CH)?|APR(?:IL)?|MAY|JUNE?|JULY?|"
+        "AUG(?:UST)?|SEP(?:T(?:EMBER)?)?|OCT(?:OBER)?|NOV(?:EMBER)?|DEC(?:EMBER)?")
+_MES_PT = ("JAN(?:EIRO)?|FEV(?:EREIRO)?|MAR(?:[C\u00c7]O)?|ABR(?:IL)?|MAIO?|"
+           "JUN(?:HO)?|JUL(?:HO)?|AGO(?:STO)?|SET(?:EMBRO)?|OUT(?:UBRO)?|"
+           "NOV(?:EMBRO)?|DEZ(?:EMBRO)?")
+_DATA_TEXTO_RE = re.compile(
+    r"^(?:@#D(?P<cal>GREGORIAN|JULIAN)@\s*)?"
+    r"(?:(?:(?P<dia>\d{1,2})\.?[\u00ba\u00b0]?\s+(?:de\s+)?)?(?P<mes>%s|%s)\.?\s+(?:de\s+)?)?"
+    r"(?P<ano>\d{3,4})$" % (_MES, _MES_PT), re.IGNORECASE)
+_DATA_ISO_RE = re.compile(r"^(?P<ano>\d{4})-(?P<mes>\d{2})(?:-(?P<dia>\d{2}))?$")
+_DATA_NUM_RE = re.compile(r"^(?P<a>\d{1,2})(?P<sep>[/.-])(?P<b>\d{1,2})(?P=sep)(?P<ano>\d{3,4})$")
+# As tres primeiras letras chegam, nas duas linguas.
+_NUM_DO_MES = {
+    "JAN": 1, "FEB": 2, "FEV": 2, "MAR": 3, "APR": 4, "ABR": 4, "MAY": 5, "MAI": 5,
+    "JUN": 6, "JUL": 7, "AUG": 8, "AGO": 8, "SEP": 9, "SET": 9, "OCT": 10, "OUT": 10,
+    "NOV": 11, "DEC": 12, "DEZ": 12,
+}
+
+
+def _dia_existe(dia: int, mes: int, ano: int, calendario: str = "") -> bool:
+    """O dia existe nesse mes? Sem calendario declarado, basta existir num deles:
+    1900 foi bissexto no juliano e nao no gregoriano."""
+    if not 1 <= mes <= 12:
+        return False
+    bissexto = ano % 4 == 0 and (
+        calendario.upper() != "GREGORIAN" or ano % 100 != 0 or ano % 400 == 0)
+    fevereiro = 29 if bissexto else 28
+    return 1 <= dia <= (fevereiro if mes == 2 else 30 if mes in (4, 6, 9, 11) else 31)
+
+
+def _data_exata(valor: str) -> bool:
+    m = _DATA_TEXTO_RE.match(valor)
+    if m:
+        if not m.group("mes"):
+            return True
+        # .get: o IGNORECASE aceita letras que o upper() nao traz para o ASCII (o
+        # I com ponto do turco), e o mes desconhecido deixa a data como suspeita.
+        mes = _NUM_DO_MES.get(m.group("mes")[:3].upper(), 0)
+        return _dia_existe(int(m.group("dia") or 1), mes, int(m.group("ano")),
+                           m.group("cal") or "")
+    m = _DATA_ISO_RE.match(valor)
+    if m:
+        return _dia_existe(int(m.group("dia") or 1), int(m.group("mes")), int(m.group("ano")))
+    m = _DATA_NUM_RE.match(valor)
+    if m:
+        a, b, ano = int(m.group("a")), int(m.group("b")), int(m.group("ano"))
+        return _dia_existe(a, b, ano) or _dia_existe(b, a, ano)
+    return False
+
+
+# Calendarios cujo ano nao se compara com o gregoriano (o hebraico conta 5600).
+OUTRO_CALENDARIO_RE = re.compile(r"@#D(?:HEBREW|FRENCH R|ROMAN|UNKNOWN)@", re.IGNORECASE)
+# Sem \b: em "c1900" nao ha fronteira de palavra, e a data sumia sem aviso.
+YEAR_RE = re.compile(r"(?<!\d)(\d{3,4})(?!\d)")
+JULIANO_RE = re.compile(r"@#DJULIAN@", re.IGNORECASE)
 
 # Campos de nivel 1 do INDI que aceitam continuacao por CONC/CONT.
 CONTINUABLE = ("NAME", "PLAC", "NOTE", "TITL", "OCCU", "SOUR", "TEXT")
 
-NON_BIOLOGICAL_PEDI = ("adopted", "foster", "sealing")
+# "other" e do GEDCOM 7: "a value not listed here". Nao diz que e adocao, mas o
+# ficheiro escolheu nao dizer "birth", e isso basta para nao acusar.
+NON_BIOLOGICAL_PEDI = ("adopted", "foster", "sealing", "other")
+# Valores de _FREL/_MREL (extensao do Ancestry e do Family Tree Maker) que dizem
+# filiacao de nascimento. Qualquer outro valor declarado tira esse genitor do
+# teste biologico.
+RELACAO_BIOLOGICA = ("", "natural", "birth", "biological")
+
+
+def _relacao_biologica(rel: str) -> bool:
+    return rel.strip().lower() in RELACAO_BIOLOGICA
+
+
+def _juntar_relacao(a: str, b: str) -> str:
+    """Duas declaracoes de _FREL/_MREL para o mesmo vinculo: vence a que NAO e
+    de nascimento. Um vinculo contraditorio nao pode sustentar acusacao."""
+    if not a or not b:
+        return a or b
+    return b if _relacao_biologica(a) else a
+
+
+def _juntar_stat(a: str, b: str) -> str:
+    """Um vinculo refutado continua refutado, diga o que disser a outra linha."""
+    return b if not a or b.lower() == "disproven" else a
+
+
+def _juntar_pedi(a: str, b: str) -> str:
+    """Vence o que tira do teste, e o OTHER acima de todos (ver biologica_com):
+    o resultado nao pode depender da ordem das linhas."""
+    if "other" in (a.lower(), b.lower()):
+        return "OTHER"
+    return b if b and (not a or b.lower() in NON_BIOLOGICAL_PEDI) else a
 
 
 @dataclass
@@ -108,6 +529,7 @@ class GedLine:
     xref: Optional[str]
     value: str
     lineno: int
+    trail: str = ""               # espacos tirados do fim de `value` (para o CONC)
 
 
 @dataclass
@@ -118,23 +540,56 @@ class ChildLink:
     pedi: str = ""                # birth | adopted | foster | sealing | ""
     stat: str = ""                # challenged | disproven | proven | ""
     lineno: int = 0
+    frel: str = ""                # _FREL: relacao com o HUSB (Natural, Adopted...)
+    mrel: str = ""                # _MREL: relacao com a WIFE
+    adop: str = ""                # evento ADOP com esta familia: HUSB | WIFE | BOTH
 
     @property
     def conta_como_ascendencia(self) -> bool:
         return self.stat.lower() != "disproven"
 
+    def biologica_com(self, papel: str) -> bool:
+        """A filiacao e de nascimento em relacao a ESTE genitor (HUSB ou WIFE)?
+
+        _FREL/_MREL e o ADOP dizem de qual dos dois se trata, e valem mais do
+        que o PEDI, que fala da familia inteira. Marcar a familia toda como
+        adotiva quando so um adotou faria sumir a conferencia de idade do
+        genitor biologico. Em contradicao, vale o que tira do teste.
+
+        O PEDI OTHER e a excecao: o ficheiro diz que o vinculo nao cabe em
+        nenhuma das categorias, e nenhum _FREL Natural o torna de nascimento.
+        """
+        if self.pedi.lower() == "other":
+            return False
+        if self.adop in ("BOTH", papel):
+            return False
+        rel = self.frel if papel == "HUSB" else self.mrel
+        if rel.strip():
+            return _relacao_biologica(rel)
+        return self.pedi.lower() not in NON_BIOLOGICAL_PEDI
+
     @property
     def e_biologica(self) -> bool:
-        return self.pedi.lower() not in NON_BIOLOGICAL_PEDI
+        """Biologica em relacao aos dois genitores."""
+        return self.biologica_com("HUSB") and self.biologica_com("WIFE")
+
+
+@dataclass
+class Evento:
+    """Uma ocorrencia de BIRT, CHR, BAPM, DEAT ou MARR, com o que ELA declara."""
+    tag: str
+    lineno: int
+    date: str = ""
+    place: str = ""
 
 
 @dataclass
 class Indi:
     xref: str
     lineno: int
-    name: str = ""
+    name: str = ""                # o primeiro NAME com conteudo (o preferido)
     sex: str = ""
-    birt_date: str = ""
+    birt_date: str = ""           # so de BIRT; o batismo tem campos proprios
     birt_place: str = ""
     birt_lineno: int = 0
     deat_date: str = ""
@@ -142,22 +597,72 @@ class Indi:
     deat_lineno: int = 0
     famc: list = field(default_factory=list)   # list[ChildLink] declarados no INDI
     fams: list = field(default_factory=list)   # familias onde e CONJUGE
+    # Campos acrescentados depois: ficam no fim para nao mudar a ordem posicional.
+    alt_names: list = field(default_factory=list)   # os NAME seguintes
+    fams_lines: dict = field(default_factory=dict)  # FAM -> linha do FAMS
+    # Batismo (CHR ou BAPM). A versao anterior gravava nascimento e batismo nos
+    # mesmos campos e valia o primeiro: um CHR antes do BIRT virava data de
+    # nascimento, e a data de um juntava-se ao lugar do outro.
+    bapt_date: str = ""
+    bapt_place: str = ""
+    bapt_lineno: int = 0
+    bapt_tag: str = ""
+    adocoes: list = field(default_factory=list)  # [FAM, HUSB | WIFE | BOTH] por evento ADOP
+    eventos: list = field(default_factory=list)  # list[Evento], na ordem do ficheiro
+    # (tag, FAM, linha) de declaracoes que se contradizem dentro do mesmo vinculo
+    conflitos: list = field(default_factory=list)
+
+    def adotado_por(self, fam: str) -> str:
+        """HUSB, WIFE, BOTH ou "": a uniao de todos os eventos ADOP nesta familia."""
+        papeis = {p for f, p in self.adocoes if f == fam}
+        if "BOTH" in papeis or len(papeis) == 2:
+            return "BOTH"
+        return papeis.pop() if papeis else ""
 
 
 @dataclass
 class Fam:
     xref: str
     lineno: int
-    husb: Optional[str] = None
-    wife: Optional[str] = None
+    husb: Optional[str] = None    # o primeiro HUSB
+    wife: Optional[str] = None    # o primeiro WIFE
     chil: list = field(default_factory=list)
     marr_date: str = ""
     marr_place: str = ""
+    # Campos acrescentados depois (ver Indi).
+    husb_lineno: int = 0
+    wife_lineno: int = 0
+    # (tag, xref, linha) dos HUSB/WIFE a mais. A especificacao so admite um de
+    # cada, mas ha ficheiros com dois; a versao anterior ficava com o ultimo e
+    # o primeiro sumia sem deixar rasto.
+    extras: list = field(default_factory=list)
+    chil_rel: dict = field(default_factory=dict)  # filho -> {"_FREL": .., "_MREL": ..}
+    casamentos: list = field(default_factory=list)  # list[Evento] dos MARR
+
+    def conjuges(self) -> list:
+        """(papel, xref, linha) de TODOS os HUSB/WIFE declarados, repetidos ou nao."""
+        out = []
+        if self.husb:
+            out.append(("HUSB", self.husb, self.husb_lineno or self.lineno))
+        if self.wife:
+            out.append(("WIFE", self.wife, self.wife_lineno or self.lineno))
+        return out + list(self.extras)
+
+    def genitores(self) -> list:
+        """(papel, xref, unico) sem repeticao, para as inferencias.
+
+        `unico` e False quando ha dois HUSB (ou duas WIFE) DIFERENTES: nao se
+        sabe qual deles e o genitor, e nenhum pode sustentar uma acusacao.
+        """
+        pares = list(dict.fromkeys((p, x) for p, x, _ in self.conjuges()))
+        return [(p, x, sum(1 for q, _ in pares if q == p) == 1) for p, x in pares]
 
 
 def parse_lines(text: str) -> list:
     out = []
-    for i, raw in enumerate(text.splitlines(), start=1):
+    # So CRLF, CR e LF. O str.splitlines() tambem quebra em U+0085, que e metade
+    # de um A com anel lido errado: o resto do nome virava outra linha e sumia.
+    for i, raw in enumerate(re.split(r"\r\n|\r|\n", text), start=1):
         if not raw.strip():
             continue
         m = LINE_RE.match(raw)
@@ -166,8 +671,14 @@ def parse_lines(text: str) -> list:
         level = int(m.group(1))
         xref = m.group(2).strip() if m.group(2) else None
         tag = m.group(3).upper()
-        value = (m.group(4) or "").rstrip()
-        out.append(GedLine(level, tag, xref, value, i))
+        bruto = m.group(4) or ""
+        # O valor continua a perder os espacos do fim (um `2 PLAC` so com
+        # espacos tem de contar como vazio), mas eles ficam guardados: se a
+        # linha seguinte for um CONC, sao devolvidos na juncao.
+        # So espaco e tabulacao: U+0085 e U+00A0 podem ser metade de uma letra.
+        # Num CONC, a metade pode ate ser o pedaco inteiro.
+        value = bruto.rstrip(" \t") if bruto.strip() or tag == "CONC" else ""
+        out.append(GedLine(level, tag, xref, value, i, bruto[len(value):]))
     return out
 
 
@@ -186,14 +697,23 @@ def parse(text: str) -> tuple:
     cur_fam: Optional[Fam] = None
     cur_event = ""
     cur_famc: Optional[ChildLink] = None
-    # Para onde uma linha CONC/CONT deve escrever: (objeto, atributo).
+    cur_chil = ""        # filho do CHIL corrente (para _FREL/_MREL)
+    cur_adop = None      # [familia, papel] do evento ADOP corrente
+    adop_explicito = False   # o papel foi lido, e nao suposto
+    cur_ev: Optional[Evento] = None
+    # Para onde uma linha CONC/CONT deve escrever: (objeto, atributo), ou
+    # (lista, indice) quando o alvo e um nome alternativo.
     cont_alvo = None
+    trail = ""
 
     for ln in lines:
+        trail_anterior, trail = trail, ln.trail
         if ln.level == 0:
             cur_indi = cur_fam = None
             cur_event = ""
             cur_famc = None
+            cur_chil = ""
+            cur_adop = cur_ev = None
             cont_alvo = None
             if ln.tag == "INDI" and ln.xref:
                 if ln.xref in indis:
@@ -216,18 +736,34 @@ def parse(text: str) -> tuple:
         # fim do NAME anterior).
         if ln.tag in ("CONC", "CONT") and cont_alvo is not None:
             obj, attr = cont_alvo
-            sep = "\n" if ln.tag == "CONT" else ""
-            setattr(obj, attr, getattr(obj, attr) + sep + ln.value)
+            # CONC cola sem separador, e a especificacao manda nao partir num
+            # espaco. Muitos exportadores partem, e deixam o espaco no FIM do
+            # pedaco anterior: sem o devolver aqui, "Maria da " + "Silva" virava
+            # "Maria daSilva".
+            atual = obj[attr] if isinstance(obj, list) else getattr(obj, attr)
+            sep = "\n" if ln.tag == "CONT" else (trail_anterior if atual else "")
+            if isinstance(obj, list):
+                obj[attr] = atual + sep + ln.value
+            else:
+                setattr(obj, attr, atual + sep + ln.value)
             continue
 
         if cur_indi is not None:
             if ln.level == 1:
                 cur_event = ln.tag
                 cur_famc = None
+                cur_adop = cur_ev = None
                 cont_alvo = None
                 if ln.tag == "NAME":
-                    cur_indi.name = ln.value
-                    cont_alvo = (cur_indi, "name")
+                    # O primeiro NAME com conteudo e o preferido (GEDCOM 5.5.1,
+                    # "Multiple Names"); os seguintes sao nome de casada,
+                    # grafias, etc. A versao anterior ficava com o ULTIMO.
+                    if not cur_indi.name:
+                        cur_indi.name = ln.value
+                        cont_alvo = (cur_indi, "name")
+                    else:
+                        cur_indi.alt_names.append(ln.value)
+                        cont_alvo = (cur_indi.alt_names, len(cur_indi.alt_names) - 1)
                 elif ln.tag == "SEX":
                     cur_indi.sex = ln.value
                 elif ln.tag == "FAMC" and ln.value:
@@ -236,76 +772,179 @@ def parse(text: str) -> tuple:
                     cur_indi.famc.append(cur_famc)
                 elif ln.tag == "FAMS" and ln.value:
                     cur_indi.fams.append(ln.value.strip())
-                elif ln.tag in ("BIRT", "CHR", "BAPM"):
-                    cur_indi.birt_lineno = cur_indi.birt_lineno or ln.lineno
-                elif ln.tag == "DEAT":
-                    cur_indi.deat_lineno = cur_indi.deat_lineno or ln.lineno
-            elif ln.level >= 2:
-                if cur_event == "FAMC" and cur_famc is not None:
-                    if ln.tag == "PEDI":
-                        cur_famc.pedi = ln.value.strip()
-                    elif ln.tag == "STAT":
-                        cur_famc.stat = ln.value.strip()
-                    cont_alvo = None
-                elif cur_event in ("BIRT", "CHR", "BAPM"):
-                    # So o nivel 2 do evento interessa: DATE dentro de SOUR/DATA
-                    # (nivel 3+) e a data da FONTE, nao a do nascimento.
-                    if ln.level == 2 and ln.tag == "DATE" and not cur_indi.birt_date:
-                        cur_indi.birt_date = ln.value
-                        cont_alvo = None
-                    elif ln.level == 2 and ln.tag == "PLAC" and not cur_indi.birt_place:
-                        cur_indi.birt_place = ln.value
-                        cont_alvo = (cur_indi, "birt_place")
-                    else:
-                        cont_alvo = None
-                elif cur_event == "DEAT":
-                    if ln.level == 2 and ln.tag == "DATE" and not cur_indi.deat_date:
-                        cur_indi.deat_date = ln.value
-                        cont_alvo = None
-                    elif ln.level == 2 and ln.tag == "PLAC" and not cur_indi.deat_place:
-                        cur_indi.deat_place = ln.value
-                        cont_alvo = (cur_indi, "deat_place")
-                    else:
-                        cont_alvo = None
-                else:
-                    cont_alvo = None
+                    cur_indi.fams_lines.setdefault(ln.value.strip(), ln.lineno)
+                elif ln.tag in ("BIRT", "CHR", "BAPM", "DEAT"):
+                    cur_ev = Evento(ln.tag, ln.lineno)
+                    cur_indi.eventos.append(cur_ev)
+            else:
+                # So o nivel 2 interessa: DATE dentro de SOUR/DATA (nivel 3+) e a
+                # data da FONTE, e um _FREL dentro de NOTE nao e do vinculo.
+                cont_alvo = None
+                if ln.level == 2:
+                    cur_adop = None
+                if ln.level == 2 and cur_famc is not None:
+                    juntar = {"PEDI": ("pedi", _juntar_pedi), "STAT": ("stat", _juntar_stat),
+                              "_FREL": ("frel", _juntar_relacao),
+                              "_MREL": ("mrel", _juntar_relacao)}.get(ln.tag)
+                    novo = ln.value.strip()
+                    if juntar and novo:
+                        attr, regra = juntar
+                        atual = getattr(cur_famc, attr)
+                        if atual and (
+                                _relacao_biologica(atual) != _relacao_biologica(novo)
+                                if regra is _juntar_relacao else atual.lower() != novo.lower()):
+                            cur_indi.conflitos.append((ln.tag, cur_famc.fam, ln.lineno))
+                        setattr(cur_famc, attr, regra(atual, novo))
+                elif cur_event == "ADOP":
+                    # 1 ADOP / 2 FAMC @F@ / 3 ADOP HUSB|WIFE|BOTH (GEDCOM 5.5.1).
+                    # Sem o nivel 3 nao se sabe qual dos dois adotou: ficam os
+                    # dois fora do teste biologico.
+                    papel = ln.value.strip().upper()
+                    if ln.level == 2 and ln.tag == "FAMC" and ln.value:
+                        cur_adop = [ln.value.strip(), "BOTH"]
+                        adop_explicito = False
+                        cur_indi.adocoes.append(cur_adop)
+                    elif (ln.level == 3 and ln.tag == "ADOP" and cur_adop is not None
+                          and papel in ("HUSB", "WIFE", "BOTH")):
+                        if adop_explicito and papel != cur_adop[1]:
+                            cur_indi.conflitos.append(("ADOP", cur_adop[0], ln.lineno))
+                            papel = "BOTH"
+                        cur_adop[1] = papel
+                        adop_explicito = True
+                elif ln.level == 2 and cur_ev is not None:
+                    if ln.tag == "DATE" and not cur_ev.date:
+                        cur_ev.date = ln.value
+                    elif ln.tag == "PLAC" and not cur_ev.place.strip():
+                        cur_ev.place = ln.value
+                        cont_alvo = (cur_ev, "place")
             continue
 
         if cur_fam is not None:
             cont_alvo = None
             if ln.level == 1:
                 cur_event = ln.tag
-                if ln.tag == "HUSB" and ln.value:
-                    cur_fam.husb = ln.value.strip()
-                elif ln.tag == "WIFE" and ln.value:
-                    cur_fam.wife = ln.value.strip()
+                cur_chil = ""
+                if ln.tag in ("HUSB", "WIFE") and ln.value:
+                    attr = ln.tag.lower()
+                    if getattr(cur_fam, attr) is None:
+                        setattr(cur_fam, attr, ln.value.strip())
+                        setattr(cur_fam, attr + "_lineno", ln.lineno)
+                    else:
+                        cur_fam.extras.append((ln.tag, ln.value.strip(), ln.lineno))
                 elif ln.tag == "CHIL" and ln.value:
-                    cur_fam.chil.append((ln.value.strip(), ln.lineno))
+                    cur_chil = ln.value.strip()
+                    cur_fam.chil.append((cur_chil, ln.lineno))
+                elif ln.tag == "MARR":
+                    cur_ev = Evento(ln.tag, ln.lineno)
+                    cur_fam.casamentos.append(cur_ev)
+            elif (ln.level == 2 and cur_event == "CHIL" and cur_chil
+                  and ln.tag in ("_FREL", "_MREL")):
+                # A versao anterior guardava so o ponteiro do CHIL: a adocao
+                # marcada aqui (Ancestry, Family Tree Maker) era ignorada.
+                rel = cur_fam.chil_rel.setdefault(cur_chil, {})
+                rel[ln.tag] = _juntar_relacao(rel.get(ln.tag, ""), ln.value.strip())
             elif ln.level == 2 and cur_event == "MARR":
-                if ln.tag == "DATE" and not cur_fam.marr_date:
-                    cur_fam.marr_date = ln.value
-                elif ln.tag == "PLAC" and not cur_fam.marr_place:
-                    cur_fam.marr_place = ln.value
+                if ln.tag == "DATE" and not cur_ev.date:
+                    cur_ev.date = ln.value
+                elif ln.tag == "PLAC" and not cur_ev.place.strip():
+                    cur_ev.place = ln.value
+                    cont_alvo = (cur_ev, "place")
             continue
 
+    for ind in indis.values():
+        _fechar_indi(ind)
+    for fam in fams.values():
+        ev = _escolher_evento(fam.casamentos)
+        if ev is not None:
+            fam.marr_date, fam.marr_place = ev.date, ev.place
     return indis, fams, duplicados
+
+
+def _limpo(v: str) -> str:
+    """Um CONC/CONT vazio no fim nao e conteudo."""
+    return v.rstrip(" \t\n").lstrip("\n") if v.strip() else ""
+
+
+def _escolher_evento(evs: list) -> Optional[Evento]:
+    """A ocorrencia que vale, INTEIRA.
+
+    Escolher cada campo por si montava um evento que o ficheiro nao declara (a
+    data do CHR com o lugar do BAPM). Vale a primeira ocorrencia com data; sem
+    nenhuma, a primeira com lugar; sem nenhuma, a primeira.
+    """
+    if not evs:
+        return None
+    for e in evs:
+        e.place = _limpo(e.place)
+    return next((e for e in evs if e.date), next((e for e in evs if e.place), evs[0]))
+
+
+def _fechar_indi(ind: Indi) -> None:
+    """Fecha nomes e eventos, depois de juntas as continuacoes."""
+    # So agora se sabe se um NAME tem conteudo: "//" e um CONT vazio nao tem.
+    nomes = [n for n in map(_limpo, [ind.name] + ind.alt_names) if clean_name(n)]
+    ind.name = nomes[0] if nomes else _limpo(ind.name)
+    ind.alt_names = nomes[1:]
+    for prefixo, tags in (("birt", ("BIRT",)), ("bapt", ("CHR", "BAPM")), ("deat", ("DEAT",))):
+        ev = _escolher_evento([e for e in ind.eventos if e.tag in tags])
+        if ev is None:
+            continue
+        setattr(ind, prefixo + "_date", ev.date)
+        setattr(ind, prefixo + "_place", ev.place)
+        setattr(ind, prefixo + "_lineno", ev.lineno)
+        if prefixo == "bapt":
+            ind.bapt_tag = ev.tag
 
 
 def parse_year(date_value: str) -> Optional[int]:
     """Extrai o ano (int) de uma DATE GEDCOM, tolerando qualificadores."""
-    if not date_value:
+    if not date_value or OUTRO_CALENDARIO_RE.search(date_value):
         return None
     m = YEAR_RE.search(date_value)
     return int(m.group(1)) if m else None
 
 
 def date_is_approximate(date_value: str) -> bool:
-    """True quando a data traz ABT/BEF/AFT/EST/CAL/BET..AND ou similar.
+    """True quando a data NAO esta numa das formas exatas (ver _data_exata).
 
-    Uma data aproximada nao serve para acusar impossibilidade: e um intervalo
-    disfarçado de ano. So serve para levantar suspeita.
+    Inclui ABT/BEF/AFT/EST/CAL/BET..AND, os qualificadores em portugues e
+    qualquer texto que o auditor nao reconheca. Uma data assim nao serve para
+    acusar impossibilidade; so para levantar suspeita.
     """
-    return bool(date_value) and bool(QUALIFIER_RE.search(date_value))
+    valor = (date_value or "").strip()
+    return bool(valor) and not _data_exata(valor)
+
+
+def nascimento_ref(ind: "Indi") -> tuple:
+    """(data, e_batismo): a data de BIRT; sem ano que se leia nela, a do batismo.
+
+    O batismo nao e o nascimento, mas limita-o: ninguem e batizado antes de
+    nascer. Quem usa esta data tem de saber de qual das duas se trata.
+    """
+    if ind.birt_date and (parse_year(ind.birt_date) is not None
+                          or parse_year(ind.bapt_date) is None):
+        return ind.birt_date, False
+    return ind.bapt_date, bool(ind.bapt_date)
+
+
+def referencias_nascimento(ind: "Indi") -> list:
+    """As datas que limitam o nascimento, a de nascimento_ref em primeiro lugar.
+
+    Um BIRT aproximado nao esconde o batismo: "BEF 1806" com batismo em 1800
+    prova que a pessoa nasceu ate 1800.
+    """
+    principal = nascimento_ref(ind)
+    refs = [principal] if parse_year(principal[0]) is not None else []
+    if (refs and not principal[1] and date_is_approximate(principal[0])
+            and parse_year(ind.bapt_date) is not None):
+        refs.append((ind.bapt_date, True))
+    return refs
+
+
+def calendarios_diferentes(a: str, b: str) -> bool:
+    """31 DEC 1899 juliano ja e janeiro de 1900 no gregoriano: entre os dois, a
+    conta por anos pode errar por um."""
+    return bool(JULIANO_RE.search(a)) != bool(JULIANO_RE.search(b))
 
 
 def clean_name(name: str) -> str:
@@ -367,12 +1006,28 @@ def build_child_links(indis: dict, fams: dict, report: dict) -> dict:
     links: dict = {}
     for xref, ind in indis.items():
         links[xref] = []
+        for tag, fam_xref, linha in ind.conflitos:
+            inc.append({"tipo": "%s contraditorio no mesmo vinculo" % tag,
+                        "indi": xref, "fam": fam_xref, "line": linha})
         for cl in ind.famc:
             if cl.fam not in fams:
                 inc.append({"tipo": "FAMC aponta para FAM inexistente",
                             "indi": xref, "fam": cl.fam, "line": cl.lineno})
                 continue
-            links[xref].append(cl)
+            # Dois FAMC para a mesma FAM sao UM vinculo: auditados em separado,
+            # o segundo anulava o PEDI adopted ou o STAT disproven do primeiro.
+            igual = next((c for c in links[xref] if c.fam == cl.fam), None)
+            if igual is not None:
+                inc.append({"tipo": "FAMC repetido para a mesma FAM",
+                            "indi": xref, "fam": cl.fam, "line": cl.lineno})
+                igual.pedi = _juntar_pedi(igual.pedi, cl.pedi)
+                igual.frel = _juntar_relacao(igual.frel, cl.frel)
+                igual.mrel = _juntar_relacao(igual.mrel, cl.mrel)
+                igual.stat = _juntar_stat(igual.stat, cl.stat)
+                continue
+            # Copia: a juncao com o CHIL e com o ADOP nao pode alterar o que o
+            # INDI declarou, senao uma segunda auditoria ja nao ve a contradicao.
+            links[xref].append(replace(cl))
 
     # CHIL -> FAMC
     for fam in fams.values():
@@ -389,6 +1044,20 @@ def build_child_links(indis: dict, fams: dict, report: dict) -> dict:
             else:
                 existente.origem = "ambos"
 
+    # Adocao: o evento ADOP do INDI e os _FREL/_MREL do CHIL valem para a
+    # ligacao, tenha ela vindo do FAMC, do CHIL ou dos dois.
+    for xref, cls in links.items():
+        for cl in cls:
+            cl.adop = indis[xref].adotado_por(cl.fam)
+            rel = fams[cl.fam].chil_rel.get(xref, {})
+            for tag, attr in (("_FREL", "frel"), ("_MREL", "mrel")):
+                no_indi, na_fam = getattr(cl, attr), rel.get(tag, "")
+                if (no_indi and na_fam
+                        and _relacao_biologica(no_indi) != _relacao_biologica(na_fam)):
+                    inc.append({"tipo": "%s contraditorio (FAMC x CHIL)" % tag,
+                                "indi": xref, "fam": cl.fam, "line": cl.lineno})
+                setattr(cl, attr, _juntar_relacao(no_indi, na_fam))
+
     # FAMC -> CHIL
     for xref, cls in links.items():
         for cl in cls:
@@ -400,15 +1069,29 @@ def build_child_links(indis: dict, fams: dict, report: dict) -> dict:
 
     # HUSB/WIFE sem FAMS reciproco
     for fam in fams.values():
-        for papel, conjuge in (("HUSB", fam.husb), ("WIFE", fam.wife)):
-            if not conjuge:
-                continue
+        for papel, conjuge, linha in fam.conjuges():
             if conjuge not in indis:
                 inc.append({"tipo": "%s aponta para INDI inexistente" % papel,
-                            "fam": fam.xref, "indi": conjuge, "line": fam.lineno})
+                            "fam": fam.xref, "indi": conjuge, "line": linha})
             elif fam.xref not in indis[conjuge].fams:
                 inc.append({"tipo": "%s sem FAMS reciproco no INDI" % papel,
-                            "fam": fam.xref, "indi": conjuge, "line": fam.lineno})
+                            "fam": fam.xref, "indi": conjuge, "line": linha})
+        for papel, conjuge, linha in fam.extras:
+            inc.append({"tipo": "%s repetido na FAM" % papel,
+                        "fam": fam.xref, "indi": conjuge, "line": linha})
+
+    # FAMS -> HUSB/WIFE: o sentido que faltava. Um FAMS para uma familia que nao
+    # existe, ou que nao tem a pessoa como conjuge, passava sem alerta.
+    for xref, ind in indis.items():
+        for fam_xref in dict.fromkeys(ind.fams):
+            linha = ind.fams_lines.get(fam_xref, ind.lineno)
+            fam = fams.get(fam_xref)
+            if fam is None:
+                inc.append({"tipo": "FAMS aponta para FAM inexistente",
+                            "indi": xref, "fam": fam_xref, "line": linha})
+            elif not any(c == xref for _, c, _ in fam.conjuges()):
+                inc.append({"tipo": "FAMS sem HUSB/WIFE reciproco na FAM",
+                            "indi": xref, "fam": fam_xref, "line": linha})
     return links
 
 
@@ -418,24 +1101,23 @@ def parents_of(xref: str, links: dict, fams: dict, so_biologicos: bool = False) 
     for cl in links.get(xref, []):
         if not cl.conta_como_ascendencia:
             continue
-        if so_biologicos and not cl.e_biologica:
-            continue
         fam = fams.get(cl.fam)
         if not fam:
             continue
-        if fam.husb:
-            out.append(fam.husb)
-        if fam.wife:
-            out.append(fam.wife)
-    return out
+        out.extend(x for papel, x, _ in fam.genitores()
+                   if not so_biologicos or cl.biologica_com(papel))
+    return list(dict.fromkeys(out))
 
 
-def audit(indis: dict, fams: dict, encoding: str, duplicados: list) -> dict:
+def audit(indis: dict, fams: dict, encoding: str, duplicados: list,
+          declarado: str = "", avisos=()) -> dict:
     report: dict = {
         "summary": {
             "individuals": len(indis),
             "families": len(fams),
             "encoding": encoding,
+            "encoding_declared": declarado,
+            "encoding_warnings": list(avisos),
         },
         "link_inconsistencies": [],
         "duplicate_xrefs": list(duplicados),
@@ -459,7 +1141,9 @@ def audit(indis: dict, fams: dict, encoding: str, duplicados: list) -> dict:
             if not cl.conta_como_ascendencia:
                 continue
             fam = fams.get(cl.fam)
-            if fam and (fam.husb or fam.wife):
+            # So conta o pai que EXISTE como registo: um HUSB a apontar para um
+            # INDI inexistente tirava o filho da lista de muros.
+            if fam and any(c in indis for _, c, _ in fam.conjuges()):
                 tem_pais = True
                 break
         if not tem_pais:
@@ -468,150 +1152,224 @@ def audit(indis: dict, fams: dict, encoding: str, duplicados: list) -> dict:
                 "name": clean_name(ind.name) or "(sem nome)",
                 "birth_date": ind.birt_date,
                 "birth_place": ind.birt_place,
-                "place_missing": not bool(ind.birt_place),
+                "baptism_date": ind.bapt_date,
+                "baptism_place": ind.bapt_place,
+                # o lugar do batismo tambem diz em que paroquia procurar
+                "place_missing": not (ind.birt_place or ind.bapt_place),
                 "line": ind.lineno,
             })
 
-    def registar_data(destino_impossivel, item, aproximada):
-        """Data aproximada vira suspeita, nao impossibilidade."""
-        if aproximada:
+    APROX = "data aproximada ou em formato nao reconhecido"
+    BATISMO = "data de batismo no lugar da de nascimento"
+    REPETIDO = "ha mais de um HUSB ou mais de uma WIFE na familia"
+    CALENDARIO = "calendarios diferentes, e a conta passa do limite por um ano so"
+
+    def registar_data(destino_impossivel, item, ressalva):
+        """Com ressalva (data aproximada, batismo por nascimento) vira suspeita."""
+        if ressalva:
             item = dict(item)
-            item["issue"] += " (data aproximada: verificar, nao e prova)"
+            item["issue"] += " (%s: verificar, nao e prova)" % ressalva
             report["suspicious_dates"].append(item)
         else:
             destino_impossivel.append(item)
 
-    # --- datas impossiveis do proprio individuo ---
-    for xref, ind in indis.items():
-        by, dy = parse_year(ind.birt_date), parse_year(ind.deat_date)
-        if by is None or dy is None:
-            continue
-        aprox = date_is_approximate(ind.birt_date) or date_is_approximate(ind.deat_date)
-        if by > dy:
-            registar_data(report["impossible_dates"], {
-                "id": xref, "name": clean_name(ind.name),
-                "issue": "nascimento depois do obito",
-                "birth": ind.birt_date, "death": ind.deat_date,
-                "line": ind.birt_lineno or ind.lineno}, aprox)
-        else:
-            idade = dy - by
-            if idade < 0 or idade > MAX_PLAUSIBLE_AGE:
-                registar_data(report["impossible_dates"], {
-                    "id": xref, "name": clean_name(ind.name),
-                    "issue": "idade ao morrer implausivel (%d anos)" % idade,
-                    "birth": ind.birt_date, "death": ind.deat_date,
-                    "line": ind.deat_lineno or ind.lineno}, aprox)
+    def ressalva_de(a, b, excesso):
+        """`excesso`: por quantos anos a conta passa do limite."""
+        if date_is_approximate(a) or date_is_approximate(b):
+            return APROX
+        return CALENDARIO if excesso == 1 and calendarios_diferentes(a, b) else ""
 
-    # --- idade do pai/mae ao ter o filho (so ligacoes BIOLOGICAS) ---
+    def mais_conclusivo(achados):
+        """Um achado por teste: o primeiro sem ressalva; sem nenhum, o da
+        referencia principal. O batismo de quem tem BIRT so entra se provar."""
+        firme = next((a for a in achados if a and not a[1]), None)
+        escolhido = firme or (achados[0] if achados else None)
+        if escolhido:
+            registar_data(report["impossible_dates"], *escolhido)
+
+    # --- datas impossiveis do proprio individuo ---
+    # O batismo e um teto do nascimento, e as conclusoes com ele continuam firmes:
+    # batizado depois de morto e impossivel, haja ou nao um BIRT; e quem morreu
+    # mais de 115 anos depois do batismo viveu ainda mais do que isso.
+    for xref, ind in indis.items():
+        dy = parse_year(ind.deat_date)
+        if dy is None:
+            continue
+        base = {"id": xref, "name": clean_name(ind.name)}
+        by, ty = parse_year(ind.birt_date), parse_year(ind.bapt_date)
+        if by is not None and by > dy:
+            registar_data(report["impossible_dates"], dict(
+                base, birth=ind.birt_date, death=ind.deat_date,
+                issue="nascimento depois do obito", line=ind.birt_lineno or ind.lineno),
+                ressalva_de(ind.birt_date, ind.deat_date, by - dy))
+        if ty is not None and ty > dy:
+            registar_data(report["impossible_dates"], dict(
+                base, birth=ind.bapt_date, death=ind.deat_date, birth_is_baptism=True,
+                issue="batismo depois do obito", line=ind.bapt_lineno or ind.lineno),
+                ressalva_de(ind.bapt_date, ind.deat_date, ty - dy))
+        achados = []
+        for nasc, bat in referencias_nascimento(ind):
+            idade = dy - parse_year(nasc)
+            if idade <= MAX_PLAUSIBLE_AGE:
+                achados.append(None)
+                continue
+            item = dict(base, birth=nasc, death=ind.deat_date,
+                        line=ind.deat_lineno or ind.lineno)
+            if bat:
+                item["birth_is_baptism"] = True
+                item["issue"] = ("idade ao morrer implausivel (pelo menos %d anos, "
+                                 "contados do batismo)" % idade)
+            else:
+                item["issue"] = "idade ao morrer implausivel (%d anos)" % idade
+            achados.append((item, ressalva_de(nasc, ind.deat_date, idade - MAX_PLAUSIBLE_AGE)))
+        mais_conclusivo(achados)
+
+    # --- idade do pai/mae ao ter o filho (so ligacoes BIOLOGICAS, por genitor) ---
+    def conferir_idade(child, cn, cbat, pai, pn, pbat, unico):
+        """(item, ressalva), ou None se a idade for plausivel."""
+        gap = parse_year(cn) - parse_year(pn)
+        item = {"id": child.xref, "name": clean_name(child.name),
+                "birth": cn, "parent_birth": pn,
+                "line": (child.bapt_lineno if cbat else child.birt_lineno) or child.lineno}
+        if cbat:
+            item["birth_is_baptism"] = True
+        if pbat:
+            item["parent_birth_is_baptism"] = True
+        if gap < MIN_PARENT_AGE:
+            # O batismo do FILHO so aperta a conta (ele nasceu antes de ser
+            # batizado); o do PAI afrouxa (pode ter sido batizado adulto), e ai
+            # nao e prova.
+            item["issue"] = ("filho nasce %s%d ano(s) depois do pai/mae %s "
+                             "(minimo plausivel: %d)"
+                             % ("no maximo " if cbat and not pbat else "",
+                                gap, pai.xref, MIN_PARENT_AGE))
+            excesso, frouxo = MIN_PARENT_AGE - gap, pbat
+        elif gap > MAX_PARENT_AGE:
+            # Aqui e ao contrario: o batismo tardio do FILHO e que afrouxa.
+            item["issue"] = ("pai/mae %s teria %s%d anos ao nascer este filho "
+                             "(maximo plausivel: %d)"
+                             % (pai.xref, "pelo menos " if pbat and not cbat else "",
+                                gap, MAX_PARENT_AGE))
+            excesso, frouxo = gap - MAX_PARENT_AGE, cbat
+        else:
+            return None
+        return item, (ressalva_de(cn, pn, excesso) or ("" if unico else REPETIDO)
+                      or (BATISMO if frouxo else ""))
+
     for filho, cls in links.items():
-        child = indis.get(filho)
-        if not child:
-            continue
-        cy = parse_year(child.birt_date)
-        if cy is None:
-            continue
+        child = indis[filho]
+        refs_filho = referencias_nascimento(child)
         for cl in cls:
-            if not cl.conta_como_ascendencia or not cl.e_biologica:
-                continue
             fam = fams.get(cl.fam)
-            if not fam:
+            if not refs_filho or not cl.conta_como_ascendencia or not fam:
                 continue
-            for pai_xref in (fam.husb, fam.wife):
-                pai = indis.get(pai_xref) if pai_xref else None
-                if not pai:
-                    continue
-                py = parse_year(pai.birt_date)
-                if py is None:
-                    continue
-                gap = cy - py
-                aprox = date_is_approximate(child.birt_date) or date_is_approximate(pai.birt_date)
-                if gap < MIN_PARENT_AGE:
-                    registar_data(report["impossible_dates"], {
-                        "id": filho, "name": clean_name(child.name),
-                        "issue": ("filho nasce %d ano(s) depois do pai/mae %s "
-                                  "(minimo plausivel: %d)" % (gap, pai_xref, MIN_PARENT_AGE)),
-                        "birth": child.birt_date, "parent_birth": pai.birt_date,
-                        "line": child.birt_lineno or child.lineno}, aprox)
-                elif gap > MAX_PARENT_AGE:
-                    registar_data(report["impossible_dates"], {
-                        "id": filho, "name": clean_name(child.name),
-                        "issue": ("pai/mae %s teria %d anos ao nascer este filho "
-                                  "(maximo plausivel: %d)" % (pai_xref, gap, MAX_PARENT_AGE)),
-                        "birth": child.birt_date, "parent_birth": pai.birt_date,
-                        "line": child.birt_lineno or child.lineno}, aprox)
+            for papel, pai_xref, unico in fam.genitores():
+                pai = indis.get(pai_xref)
+                if pai and cl.biologica_com(papel):
+                    mais_conclusivo([conferir_idade(child, cn, cbat, pai, pn, pbat, unico)
+                                     for cn, cbat in refs_filho
+                                     for pn, pbat in referencias_nascimento(pai)])
 
     # --- BIRT que parece ser uma data de OBITO ---
+    # So datas EXATAS, dos dois lados. A versao anterior nao olhava para o
+    # qualificador: "BEF 1900" contra um obito em 1890 saia como "campos
+    # possivelmente trocados", e a data aproximada de um filho podia esconder a
+    # data exata de outro, porque so o minimo era guardado. O que for aproximado
+    # ja aparece em suspicious_dates.
     filho_mais_velho: dict = {}
     for filho, cls in links.items():
-        child = indis.get(filho)
-        cy = parse_year(child.birt_date) if child else None
-        if cy is None:
+        # Um BIRT aproximado nao serve, mas o batismo exato dele serve.
+        exatas = [(parse_year(d), bat, d) for d, bat in referencias_nascimento(indis[filho])
+                  if not date_is_approximate(d)]
+        if not exatas:
             continue
+        mais_cedo = min(exatas)
         for cl in cls:
             # So filiacao BIOLOGICA: um pai adotivo pode legitimamente ser mais
             # novo que o filho, e isso nao e indicio de data trocada.
-            if not cl.conta_como_ascendencia or not cl.e_biologica:
+            if not cl.conta_como_ascendencia:
                 continue
             fam = fams.get(cl.fam)
             if not fam:
                 continue
-            for pai_xref in (fam.husb, fam.wife):
-                if pai_xref and pai_xref in indis:
-                    anterior = filho_mais_velho.get(pai_xref)
-                    filho_mais_velho[pai_xref] = cy if anterior is None else min(anterior, cy)
+            for papel, pai_xref, unico in fam.genitores():
+                if unico and pai_xref in indis and cl.biologica_com(papel):
+                    filho_mais_velho.setdefault(pai_xref, []).append(mais_cedo)
 
     for xref, ind in indis.items():
         by = parse_year(ind.birt_date)
-        if by is None:
+        if by is None or date_is_approximate(ind.birt_date):
             continue
         razoes = []
-        ecy = filho_mais_velho.get(xref)
-        if ecy is not None and by > ecy + MIN_PARENT_AGE:
-            razoes.append("BIRT (%d) posterior ao filho mais velho (%d); a data parece ser de obito"
-                          % (by, ecy))
+        # No empate de ano, o filho cuja data esta no calendario do BIRT: e ele que
+        # sustenta a comparacao sem ressalva.
+        ecy, ecy_batismo, ecd = min(
+            filho_mais_velho.get(xref, [(None, False, "")]),
+            key=lambda r: (r[0], calendarios_diferentes(ind.birt_date, r[2]), r[1]))
+        excesso = by - ecy - MIN_PARENT_AGE if ecy is not None else 0
+        if excesso > 0 and not ressalva_de(ind.birt_date, ecd, excesso):
+            razoes.append("BIRT (%d) posterior ao filho mais velho (%d%s); a data parece ser "
+                          "de obito" % (by, ecy, ", batismo" if ecy_batismo else ""))
         dy = parse_year(ind.deat_date)
-        if dy is not None and by > dy:
+        if dy is not None and by > dy and not ressalva_de(
+                ind.birt_date, ind.deat_date, by - dy):
             razoes.append("BIRT (%d) > DEAT (%d); campos possivelmente trocados" % (by, dy))
         if razoes:
             report["birt_as_death"].append({
                 "id": xref, "name": clean_name(ind.name),
                 "birth": ind.birt_date, "death": ind.deat_date,
-                "earliest_child_birth": ecy, "reasons": razoes,
+                "earliest_child_birth": ecy, "earliest_child_is_baptism": ecy_batismo,
+                "reasons": razoes,
                 "line": ind.birt_lineno or ind.lineno})
 
     # --- mojibake ---
     for xref, ind in indis.items():
         for label, val in (("name", ind.name), ("birth_place", ind.birt_place),
-                           ("death_place", ind.deat_place)):
-            if val and MOJIBAKE_RE.search(val):
+                           ("baptism_place", ind.bapt_place), ("death_place", ind.deat_place),
+                           *(("alt_name", n) for n in ind.alt_names)):
+            if val and is_mojibake(val):
                 report["mojibake"].append({
                     "id": xref, "field": label, "raw": val,
                     "suggested": fix_mojibake(val), "line": ind.lineno})
 
     # --- nos-lixo ---
+    conjuges = {c for fam in fams.values() for _, c, _ in fam.conjuges()}
     for xref, ind in indis.items():
         if looks_like_junk_name(ind.name):
             report["junk_nodes"].append({
                 "id": xref, "name": ind.name,
                 "reason": "nome parece lembrete/lixo", "line": ind.lineno})
             continue
+        # FAMS para uma familia que nao existe nao liga a pessoa a ninguem.
         orfao = (not clean_name(ind.name) and not ind.birt_date and not ind.deat_date
-                 and not links.get(xref) and not ind.fams)
+                 and not ind.bapt_date
+                 and not links.get(xref) and xref not in conjuges
+                 and not any(f in fams for f in ind.fams))
         if orfao:
             report["junk_nodes"].append({
                 "id": xref, "name": ind.name,
                 "reason": "INDI orfao (sem nome/datas/familia)", "line": ind.lineno})
 
     # --- duplicados candidatos (assinatura nome + ano de nascimento) ---
+    # Os nomes alternativos tambem assinam: a mesma pessoa entra por uma fonte
+    # com o nome de solteira e por outra com o de casada. Cada pessoa entra UMA
+    # vez por assinatura (dois NAME que normalizam igual nao a tornam duplicada
+    # de si mesma), e o mesmo grupo de pessoas e listado uma vez so.
     sig_map: dict = {}
     for xref, ind in indis.items():
-        nome = clean_name(fix_mojibake(ind.name)).lower()
-        ano = parse_year(ind.birt_date)
-        if not nome or ano is None:
+        ano = parse_year(nascimento_ref(ind)[0])
+        if ano is None:
             continue
-        sig_map.setdefault((nome, ano), []).append(xref)
+        nomes = set()
+        for bruto in [ind.name] + ind.alt_names:
+            nome = clean_name(fix_mojibake(bruto)).lower()
+            if nome and nome not in nomes:
+                nomes.add(nome)
+                sig_map.setdefault((nome, ano), []).append(xref)
+    grupos_vistos = set()
     for (nome, ano), ids in sig_map.items():
-        if len(ids) > 1:
+        if len(ids) > 1 and tuple(ids) not in grupos_vistos:
+            grupos_vistos.add(tuple(ids))
             report["duplicates"].append({"name": nome, "birth_year": ano, "ids": ids})
 
     # --- loops de ascendencia (DFS iterativa de tres cores, O(V+E)) ---
@@ -662,6 +1420,10 @@ def audit(indis: dict, fams: dict, encoding: str, duplicados: list) -> dict:
             report["empty"]["date_without_place"].append({
                 "id": xref, "event": "BIRT", "date": ind.birt_date,
                 "line": ind.birt_lineno or ind.lineno})
+        if ind.bapt_date and not ind.bapt_place:
+            report["empty"]["date_without_place"].append({
+                "id": xref, "event": ind.bapt_tag, "date": ind.bapt_date,
+                "line": ind.bapt_lineno or ind.lineno})
         if ind.deat_date and not ind.deat_place:
             report["empty"]["date_without_place"].append({
                 "id": xref, "event": "DEAT", "date": ind.deat_date,
@@ -670,14 +1432,25 @@ def audit(indis: dict, fams: dict, encoding: str, duplicados: list) -> dict:
     return report
 
 
+def _origem(w: dict, falta: str) -> str:
+    """'n. DATA  LUGAR' e 'bat. DATA  LUGAR', cada lugar junto da SUA data."""
+    partes = []
+    batismo = w["baptism_date"] or w["baptism_place"]
+    if w["birth_date"] or w["birth_place"] or not batismo:
+        partes.append(("n. %s  %s" % (w["birth_date"] or "s/d", w["birth_place"])).rstrip())
+    if batismo:
+        partes.append(("bat. %s  %s" % (w["baptism_date"] or "s/d", w["baptism_place"])).rstrip())
+    if w["place_missing"]:
+        partes.append(falta)
+    return "  ".join(partes)
+
+
 def print_human(report: dict, walls_only: bool = False) -> None:
     s = report["summary"]
     if walls_only:
         print("# Muros (sem pais conhecidos): %d" % len(report["walls"]))
         for w in report["walls"]:
-            place = w["birth_place"] or ("(LUGAR EM FALTA)" if w["place_missing"] else "")
-            print("  %-10s %-40s n. %s  %s"
-                  % (w["id"], w["name"], w["birth_date"] or "s/d", place))
+            print("  %-10s %-40s %s" % (w["id"], w["name"], _origem(w, "(LUGAR EM FALTA)")))
         return
 
     print("=" * 64)
@@ -686,6 +1459,10 @@ def print_human(report: dict, walls_only: bool = False) -> None:
     print("  Individuos (INDI): %d" % s["individuals"])
     print("  Familias  (FAM):   %d" % s["families"])
     print("  Encoding detetado: %s" % s["encoding"])
+    if s.get("encoding_declared"):
+        print("  Encoding declarado (1 CHAR): %s" % s["encoding_declared"])
+    for aviso in s.get("encoding_warnings", []):
+        print("  AVISO: %s" % aviso)
     print()
 
     def section(title, items, fmt):
@@ -705,13 +1482,11 @@ def print_human(report: dict, walls_only: bool = False) -> None:
             lambda i: "%-38s indi=%-10s fam=%-10s (linha %s)"
                       % (i["tipo"], i.get("indi", "-"), i.get("fam", "-"), i.get("line", "?")))
     section("MUROS (sem pais conhecidos = alvos de pesquisa)", report["walls"],
-            lambda w: "%-10s %-36s n. %s %s"
-                      % (w["id"], w["name"], w["birth_date"] or "s/d",
-                         w["birth_place"] or ("[LUGAR EM FALTA]" if w["place_missing"] else "")))
+            lambda w: "%-10s %-36s %s" % (w["id"], w["name"], _origem(w, "[LUGAR EM FALTA]")))
     section("DATAS IMPOSSIVEIS", report["impossible_dates"],
             lambda d: "%-10s %-30s %s (linha %s)"
                       % (d["id"], d.get("name", "")[:30], d["issue"], d["line"]))
-    section("DATAS SUSPEITAS (o mesmo teste, mas sobre data APROXIMADA)",
+    section("DATAS SUSPEITAS (o mesmo teste, sobre data aproximada, nao reconhecida ou de batismo)",
             report["suspicious_dates"],
             lambda d: "%-10s %-30s %s (linha %s)"
                       % (d["id"], d.get("name", "")[:30], d["issue"], d["line"]))
@@ -749,13 +1524,25 @@ def main(argv=None) -> int:
     ap.add_argument("--json", action="store_true", help="saida em JSON")
     ap.add_argument("--walls", action="store_true",
                     help="listar so os muros (sem pais conhecidos)")
+    ap.add_argument("--encoding", metavar="CODEC",
+                    help="forcar o encoding de leitura (cp1252, cp850, cp437, "
+                         "mac_roman, ansel, utf-8...) em vez do 1 CHAR do cabecalho")
     args = ap.parse_args(argv)
 
     try:
-        text, encoding = read_gedcom(args.gedcom)
+        leitura = read_gedcom_info(args.gedcom, args.encoding)
     except OSError as e:
         sys.stderr.write("erro a abrir %r: %s\n" % (args.gedcom, e))
         return 2
+    except GedcomError as e:
+        sys.stderr.write("erro a ler %r: %s\n" % (args.gedcom, e))
+        return 2
+    text, encoding = leitura.text, leitura.encoding
+    # No relatorio completo os avisos saem no resumo; em --json e --walls o
+    # stdout e para outro programa ler, e o aviso vai para o stderr.
+    if args.json or args.walls:
+        for aviso in leitura.avisos:
+            sys.stderr.write("aviso: %s\n" % aviso)
 
     indis, fams, duplicados = parse(text)
     if not indis and not fams:
@@ -766,7 +1553,8 @@ def main(argv=None) -> int:
             % (args.gedcom, encoding))
         return 2
 
-    report = audit(indis, fams, encoding, duplicados)
+    report = audit(indis, fams, encoding, duplicados,
+                   declarado=leitura.declarado, avisos=leitura.avisos)
 
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))

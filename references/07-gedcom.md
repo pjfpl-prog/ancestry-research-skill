@@ -38,7 +38,7 @@ Cada registo tem um **identificador** entre arrobas, ex. `@I123@` (indivíduo) e
 
 | Tag | Onde | Significa |
 |---|---|---|
-| `NAME` | em `INDI` | nome (o apelido vai entre barras: `Maria /Silva/`) |
+| `NAME` | em `INDI` | nome (o apelido vai entre barras: `Maria /Silva/`). Havendo mais de um, o **primeiro** é o preferido; os outros são nome de casada, grafias, alcunhas |
 | `SEX` | em `INDI` | `M` / `F` / `U` |
 | `BIRT` | em `INDI` | evento de **nascimento** (tem `DATE`/`PLAC` aninhados) |
 | `BAPM`/`CHR` | em `INDI` | **batismo** |
@@ -56,8 +56,9 @@ Cada registo tem um **identificador** entre arrobas, ex. `@I123@` (indivíduo) e
 - **`FAMC` = família onde é Child** → é por aqui que se sobe (estão os PAIS dela).
 - **`FAMS` = família onde é Spouse** → é por aqui que se desce (cônjuge e filhos).
 
-Quem **não tem `FAMC`** (ou tem `FAMC` mas a `FAM` não tem `HUSB`/`WIFE`) é uma
-pessoa **sem pais conhecidos** = um **muro**. Essa é a lista de trabalho.
+Quem não chega a **nenhum genitor que exista como registo**, nem pelo seu `FAMC` nem
+pelo `CHIL` da família (e sem contar vínculo com `STAT disproven`), é uma pessoa **sem
+pais conhecidos** = um **muro**. Essa é a lista de trabalho.
 
 ### Esqueleto mínimo (placeholders, registo neutro)
 
@@ -88,9 +89,13 @@ pessoa **sem pais conhecidos** = um **muro**. Essa é a lista de trabalho.
 1 CHIL @I1@        <- Maria
 ```
 
-> Encoding: GEDCOM 5.5.1 usa `UTF-8` ou `ANSEL`; ficheiros antigos podem vir em
-> `latin-1`/`cp1252`. O cabeçalho (`0 HEAD` → `1 CHAR <encoding>`) **declara** o
-> encoding — mas nem sempre diz a verdade. Daí o mojibake (ver §2.2).
+> Encoding: o cabeçalho (`0 HEAD` → `1 CHAR <encoding>`) **declara** o encoding. O
+> GEDCOM 5.5.1 admite `ANSEL`, `UTF-8`, `UNICODE` e `ASCII`; ficheiros antigos trazem
+> `ANSI` (cp1252), `IBMPC` ou `MACINTOSH`. O `ANSEL` é um encoding próprio (o acento vem
+> **antes** da letra) e não se lê como latin-1. E o cabeçalho nem sempre diz a verdade:
+> daí o mojibake (ver §2.2) e os avisos de encoding do auditor (§3).
+> Falta de aviso não é prova: um `João` em cp1252 num ficheiro que se diz `ANSEL` é lido
+> como `Joô` sem anomalia nenhuma. Se os nomes saírem trocados, force com `--encoding`.
 
 ---
 
@@ -122,26 +127,22 @@ não a use para reconstituir a data de nascimento.
 
 Texto com `Ã§`, `Ã£`, `Ã©`, `Ã¡`, `Â`, etc., no lugar de `ç`, `ã`, `é`, `á`. É o
 clássico **UTF-8 lido como latin-1** (ou cp1252). Atrapalha a busca por nome e
-corrompe lugares.
+corrompe lugares. Nas **maiúsculas** o estrago tem outra cara: `É` sai `Ã‰`, `Ç` sai
+`Ã‡`, `Ã` sai `Ãƒ`.
 
-**Fix canónico** (re-decodificar): o texto correto sai de
-`bytes_errados.encode("latin-1").decode("utf-8")`. Em Python, dada uma string já
-lida erradamente:
+**Fix canónico** (re-decodificar): voltar aos bytes e lê-los como UTF-8. A volta tem de
+ser pelo **cp1252**, porque `encode("latin-1")` falha em `‰`, `‡` e `ƒ`. As funções
+`is_mojibake` e `fix_mojibake` do `gedcom_audit.py` fazem isso, e só corrigem o campo que
+se relê **inteiro**. Campo com uma parte certa e outra estragada é apontado, mas a
+sugestão sai igual ao original: corrija à mão.
 
-```python
-def fix_mojibake(s: str) -> str:
-    try:
-        return s.encode("latin-1").decode("utf-8")
-    except (UnicodeEncodeError, UnicodeDecodeError):
-        return s  # já estava ok, ou padrão diferente — não force
-```
-
-Melhor ainda: **abra o ficheiro no encoding certo de início**. Tente `utf-8`,
-depois `utf-8-sig` (BOM), depois `latin-1`/`cp1252`, e veja qual produz menos
-sequências suspeitas (`Ã`, `Â`, ` Â`). O `gedcom_audit.py` faz essa deteção.
+Melhor ainda: **abra o ficheiro no encoding certo de início**. O `gedcom_audit.py` lê pelo
+`1 CHAR` e só recorre à tentativa (o encoding que produz menos sequências suspeitas)
+quando o cabeçalho não diz ou não serve.
 
 > Atenção: re-decodificar um texto que **já está correto** estraga-o. Aplique o fix
-> só onde detetar o padrão mojibake, nunca em bloco e às cegas.
+> só onde detetar o padrão mojibake, nunca em bloco e às cegas. Há casos que nenhuma
+> regra separa: `Ã”` tanto é um `Ô` estragado como um `Ã` seguido de aspas de fecho.
 
 ### 2.3 Nós-lixo (lembretes digitados como pessoa)
 
@@ -168,8 +169,8 @@ uma pessoa real mal preenchida.
   de ligação errada (apontou o identificador trocado). Um percurso ingénuo da
   árvore que não detete o ciclo entra em **recursão infinita**.
 
-**Conduta:** o auditor agrupa duplicados candidatos (mesma assinatura nome+data) e
-deteta ciclos percorrendo a ascendência com um conjunto de "visitados".
+**Conduta:** o auditor agrupa duplicados candidatos (mesma assinatura nome+data; os nomes
+alternativos, do segundo `NAME` em diante, também entram na comparação) e deteta ciclos percorrendo a ascendência com um conjunto de "visitados".
 
 ### 2.5 Nomes / lugares vazios
 
@@ -186,6 +187,13 @@ um item de pesquisa.
 meses inválidos, ou qualificadores (`ABT`, `BEF`, `AFT`, `EST`, `CAL`, `BET ... AND
 ...`) que o seu parser não trate. Normalize antes de comparar datas, e preserve o
 qualificador (uma data `ABT 1820` **não** é igual a `1820` exata).
+
+O auditor só trata como **exatas** as formas `[dia] [mês] ano` (mês em inglês ou em
+português, abreviado ou por extenso, com ou sem `@#DGREGORIAN@`/`@#DJULIAN@`),
+`aaaa-mm[-dd]` e `dd/mm/aaaa`. Todo o resto (`ABT`, `cerca de`, `c.`, `1890?`, texto livre)
+vai para as **datas suspeitas**, nunca para as impossíveis. Data sem ano legível, ou de
+calendário que não se compara (hebraico, republicano francês), não entra nas contas. Data
+com dia ou mês que não existe (`00/00/1900`, `31 FEB 1900`) conta como suspeita.
 
 ---
 
@@ -207,22 +215,38 @@ python scripts/gedcom_audit.py caminho/para/arvore.ged --json
 
 # listar especificamente os muros (sem pais conhecidos), com lugar de nascimento
 python scripts/gedcom_audit.py caminho/para/arvore.ged --walls
+
+# o cabeçalho declara um encoding e os nomes saem trocados: forçar outro
+python scripts/gedcom_audit.py caminho/para/arvore.ged --encoding cp1252
 ```
 
 ### O que reporta
 
-- **Resumo:** total de `INDI`, total de `FAM`, encoding detetado.
-- **Muros:** indivíduos sem `FAMC` válida (sem pais conhecidos) → **a lista de
-  trabalho** da pesquisa documental. Para cada um, nome + data/lugar de nascimento
-  (e marca se o lugar está em falta).
-- **Datas impossíveis:** nascimento depois do óbito; idade ao morrer negativa ou
-  > 115; filho mais velho que o pai/mãe.
-- **Mojibake:** registos cujo texto exibe o padrão `Ã`/`Â` + sugestão de leitura
-  corrigida.
+- **Resumo:** total de `INDI`, total de `FAM`, encoding usado e declarado, e avisos quando
+  os dois não batem (`encoding`, `encoding_declared` e `encoding_warnings` no `--json`). Com
+  `--encoding` a escolha é sua, e o desacordo não gera aviso.
+- **Ligações assimétricas:** `FAMC`/`CHIL` e `HUSB`/`WIFE`/`FAMS` sem o recíproco, ponteiro
+  para registo inexistente, `HUSB`, `WIFE` ou `FAMC` repetido, `_FREL`/`_MREL`
+  contraditório, `STAT`, `PEDI` ou `ADOP` que se contradiz no mesmo vínculo.
+- **Muros:** indivíduos sem pais conhecidos (§1) → **a lista de trabalho** da pesquisa
+  documental. Para cada um, nome + data/lugar de nascimento (`n.`) e de batismo (`bat.`),
+  cada um com a sua origem, e marca se falta o lugar dos dois. No `--json`, o batismo está
+  em `baptism_date`/`baptism_place`; `birth_date`/`birth_place` trazem só o `BIRT`.
+- **Datas impossíveis:** só com datas exatas. Nascimento ou batismo depois do óbito; idade
+  ao morrer > 115; pai/mãe **biológico** com menos de 11 ou mais de 70 anos. Sem `BIRT`, o
+  batismo serve de limite: ninguém é batizado antes de nascer.
+- **Datas suspeitas:** o mesmo teste, quando a data é aproximada ou não reconhecida, quando
+  o batismo não chega para concluir, quando não se sabe qual de dois `HUSB` é o pai, ou
+  quando a conta passa do limite por um ano só entre um calendário juliano e outro não.
+- **Adoção** (não é uma secção; é o que sai das contas de idade): o genitor adotivo, e só
+  ele, por `PEDI`, pelo evento `ADOP` com `FAMC` ou por `_FREL`/`_MREL`.
+- **Mojibake:** registos cujo texto exibe o padrão `Ã`/`Â`, em minúsculas ou maiúsculas, +
+  sugestão de leitura corrigida.
 - **Nós-lixo candidatos:** nomes-lembrete e `INDI` órfãos de tudo.
-- **Duplicados candidatos:** grupos com a mesma assinatura nome+data de nascimento.
+- **Duplicados candidatos:** grupos com a mesma assinatura nome+ano de nascimento (ou de
+  batismo, sem `BIRT`); contam também os nomes alternativos.
 - **Loops:** ciclos de ascendência detetados.
-- **Vazios:** indivíduos sem nome; eventos com data e sem lugar.
+- **Vazios:** indivíduos sem nome; eventos (`BIRT`, `CHR`/`BAPM`, `DEAT`) com data e sem lugar.
 
 Cada achado vem com o **identificador** (`@I..@`/`@F..@`) e a **linha**, para você
 voltar ao ficheiro e decidir. O script **nunca corrige sozinho** — apenas aponta.
