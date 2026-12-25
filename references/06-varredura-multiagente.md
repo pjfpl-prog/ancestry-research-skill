@@ -236,7 +236,8 @@ Regras do leitor (inegociáveis):
   ferramentas, não caminhos; a restrição aos ficheiros do lote continua sendo instrução,
   mais a validação do retorno.
 - **Precisa de realce?** Marca a página `precisa_realce` e não tenta corrigir. O
-  coordenador realça com `scripts/image_tools.py` (autocontrast, threshold, recorte) e lê
+  coordenador realça com `scripts/image_tools.py` (autocontrast, threshold, recorte; uma saída
+  por fileId, que o nome padrão já dá, e nunca por cima do original) e lê
   ele mesmo; a página não conta como coberta até lá.
 - **Não decide** se o achado é "a pessoa certa" — reporta os campos e o juízo (`isAlvo`,
   `isHomonimo`, `confianca`). A decisão final é do coordenador (§6).
