@@ -373,10 +373,7 @@ def _reler_como_utf8(s: str) -> Optional[str]:
     try:
         return bytes(out).decode("utf-8")
     except UnicodeDecodeError:
-        # Um U+00A0 ou U+0085 a mais no fim nao e metade de letra nenhuma: e
-        # espaco, e nao pode impedir a correcao do resto.
-        aparado = s.rstrip()
-        return _reler_como_utf8(aparado) if aparado != s else None
+        return None
 
 
 def is_mojibake(s: str) -> bool:
@@ -403,6 +400,11 @@ def fix_mojibake(s: str) -> str:
     if not is_mojibake(s):
         return s
     inteiro = _reler_como_utf8(s)
+    if inteiro is None:
+        # Um U+00A0 ou U+0085 solto no fim nao e metade de letra nenhuma: e
+        # espaco, e nao pode impedir a correcao do resto. So aqui, e nao no
+        # is_mojibake: la faria apontar um par ambiguo que hoje passa.
+        inteiro = _reler_como_utf8(s.rstrip())
     return s if inteiro is None else inteiro
 
 

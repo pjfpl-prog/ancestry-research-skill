@@ -1277,3 +1277,9 @@ def test_lugar_so_com_espaco_inseparavel_nao_esconde_o_seguinte():
     indis, fams, _ = ga.parse("0 @I1@ INDI\n1 BIRT\n2 DATE 1900\n" + lugar
                               + "0 @F1@ FAM\n1 MARR\n2 DATE 1900\n" + lugar)
     assert (indis["@I1@"].birt_place, fams["@F1@"].marr_place) == ("Porto", "Porto")
+
+
+def test_espaco_inseparavel_no_fim_nao_cria_alerta_em_par_ambiguo():
+    texto = "ITAPO\u00c3\u2026\u00a0"      # reticencias legitimas depois do A-til
+    assert not ga.is_mojibake(texto)
+    assert ga.fix_mojibake(texto) == texto
