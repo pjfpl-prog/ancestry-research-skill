@@ -1,8 +1,9 @@
 # Outros países: achar a origem do imigrante
 
-Só o que muda em cada fonte. "Testado em 30/12/2026" é teste nosso; "relato" é teste de quem contribuiu,
-não refeito. Com a origem incerta, comece pelos papéis brasileiros e use a fonte estrangeira que possa
-resolver a dúvida. Separe povoado, município, paróquia, confissão e jurisdição da época.
+Só o que muda em cada fonte. "Testado em 30/12/2026" é teste nosso; "relato" é informação de quem
+contribuiu, que não refizemos. Com a origem incerta, comece pelos papéis brasileiros e use a fonte
+estrangeira que possa resolver a dúvida. Separe povoado, município, paróquia, confissão e jurisdição da
+época.
 
 ## São Paulo: Hospedaria e CISEI
 - Hospedaria (museudaimigracao.org.br/acervo/registro-de-matricula): a busca por sobrenome deu livro e
@@ -39,7 +40,7 @@ resolver a dúvida. Separe povoado, município, paróquia, confissão e jurisdi�
 ## Galiza: nome da aldeia
 - Nomenclátor da Xunta em CSV: baixou, e um nome de lugar aparece em dois municípios, Corcubión e A Laracha.
   Testado em 30/12/2026. Anote todos os homônimos com paróquia e concello; decida só com documento que
-  nomeie paróquia ou concello; sem isso, confira as duas. A lista é atual: confirme no livro a divisão
+  nomeie paróquia ou concello; sem isso, confira todas. A lista é atual: confirme no livro a divisão
   paroquial da época.
 
 ## Alemanha
@@ -63,8 +64,8 @@ resolver a dúvida. Separe povoado, município, paróquia, confissão e jurisdi�
 ## Japão
 - Bunkyo (imigrantes.museuimigracaojaponesa.org.br/Busca/ListaFamilias): sobrenome e nome deram fichas de
   grupo com navio, fazenda, estação, partida, chegada e nomes em ideogramas, sem parentesco nem idade. Na
-  ficha a data vem mês/dia/ano. Testado em 30/12/2026. Copie o nome em ideogramas. Grupo de viagem não prova
-  parentesco.
+  ficha a data vem mês/dia/ano; na lista, dia/mês/ano. Testado em 30/12/2026. Copie o nome em ideogramas.
+  Grupo de viagem não prova parentesco.
 - Relato: a Biblioteca do Parlamento do Japão (dl.ndl.go.jp) tem lista por viagem de Kobe ao Brasil, 1917 a
   1941, com parentesco ao chefe da casa, nascimento e endereço do registro de família, achada pelo índice de
   nomes e pelo número da viagem; o OCR erra katakana. Testado em 30/12/2026: abrimos o texto JSON de um

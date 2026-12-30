@@ -50,7 +50,7 @@ agente a usar as suas próprias contas de arquivo.
   ponte para localizar processos de passaporte no arquivo detentor; resultado é pista,
   não certidão nem prova de embarque.
 - **[GeneaPT](references/20-geneapt.md)** — busca por nome em passaportes e registos paroquiais
-  portugueses, com ligação à imagem do arquivo; conector opcional para agentes.
+  portugueses, com ligação à imagem do arquivo quando há; conector opcional para agentes.
 - **AHU (Arquivo Histórico Ultramarino) / Projeto Resgate** — Brasil colonial.
 - **Arquivos Distritais** (AD…) e registo civil/paroquial brasileiro.
 - **Hemerotecas digitais** — Biblioteca Nacional do Brasil, com ferramenta própria
@@ -260,8 +260,8 @@ genealogias de famílias específicas ou credenciais. Use sempre placeholders (`
   CRAV e emigração pelo CEPESE), além dos modelos de pedido ao CRAV e de cartão de operação.
 
 - **Comunidade do [genealogia-brasil](https://github.com/jotage0410/genealogia-brasil)**, projeto de
-  [jotage0410](https://github.com/jotage0410) sob licença MIT. Ideias de lá, reescritas e conferidas por
-  nós no que cada guia marca como testado:
+  [jotage0410](https://github.com/jotage0410) sob licença MIT. Ideias de lá, reescritas por nós. Cada guia
+  separa o que testamos do que é relato de quem contribuiu:
 
   | Autor | O que veio | Onde está |
   |---|---|---|

@@ -86,8 +86,9 @@ https://www.familysearch.org/search/full-text/results?q.text="FRASE EXATA"
 - Relato: com o filtro por filme zerado, o da coleção (`f.collectionId=N`) achou batismos. Isso muda o
   universo da busca: confira livro e paróquia de cada resultado.
 - **Índice de óbito erra idade e filhos.** Relatos de um caso cada: "dias" indexados como "anos", e um
-  filho que não existia. Leia na imagem a idade por extenso e a linha dos filhos. Para achar criança,
-  tire idade e ano de nascimento da busca.
+  filho que a certidão não trazia, com o sobrenome do médico. Leia na imagem a idade por extenso e a linha
+  dos filhos. Filho só no índice: registre a divergência e procure papel próprio dele antes de incluir ou
+  excluir. Para achar criança, tire idade e ano de nascimento da busca.
 
 ### 1.3 Catálogo — `/search/catalog/results`
 
