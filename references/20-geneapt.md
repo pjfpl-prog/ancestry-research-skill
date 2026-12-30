@@ -43,6 +43,7 @@ governo: guarde sempre a imagem e a cota do arquivo oficial. Testado em 30/12/20
 - Veja o papel da pessoa no ato (pai, avô, testemunha) antes de pô-la na família. "Confiança alta" é da
   leitura do índice; não diz que é a sua pessoa.
 - Segundo as instruções do conector, atos depois de 25/04/1974, salvo óbitos, são omitidos sem aviso.
-- `passport_parish_candidates` propõe o batismo a partir do passaporte. Em 12 passaportes de Leiria
+- `passport_parish_candidates` sugere candidatos a batismo a partir do passaporte e para na primeira busca
+  com resultado: compare o que bate e o que não bate antes de ligar pessoas. Em 12 passaportes de Leiria
   devolveu zero candidatos, o que não quer dizer que os batismos não existam: use como atalho e, vindo zero,
   siga pela freguesia no DigitArq.

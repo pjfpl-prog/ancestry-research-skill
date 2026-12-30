@@ -50,9 +50,9 @@ estrangeira que possa resolver a dúvida. Separe povoado, município, paróquia,
   lê livro de igreja.
 - Matrícula consular (brasil.diplo.de, konsulatsmatrikel/2600664): a página abre e lista 12 arquivos: Porto
   Alegre em 4 PDFs, São Paulo em 2, Santos em 1; Belém, Recife, Rio, Juiz de Fora e Joinville em planilha.
-  Testado em 30/12/2026; não lemos os arquivos. Relato, nos PDFs de Porto Alegre: índice manuscrito, só com
-  nome, volume e página; dentro da letra a ordem é a dos volumes, então leia a letra inteira. Muita gente
-  não se inscreveu e há livros perdidos: não achar não mostra que a pessoa não era alemã.
+  Testado em 30/12/2026; não lemos os arquivos. Relato, nos PDFs de Porto Alegre: índice manuscrito, com
+  nome, volume e página ou número; dentro da letra a ordem é a dos volumes, então leia a letra inteira.
+  Muita gente não se inscreveu e há livros perdidos: não achar não mostra que a pessoa não era alemã.
 
 ## Polônia: Geneteka
 - Geneteka (geneteka.genealodzy.pl): sobrenome comum, Mazóvia, 1880-1881, deu ano, número do ato, nome,
