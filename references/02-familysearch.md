@@ -77,6 +77,18 @@ https://www.familysearch.org/search/full-text/results?q.text="FRASE EXATA"
   silenciosamente um índice. Cite o índice errado e a leitura manuscrita com a fonte.
 - Restrinja por coleção/grupo de imagens quando conhecido; se não houver resultado,
   varie grafias e termos. Ausência no OCR não equivale a varredura integral do livro.
+- **Teste de controle.** No mesmo filme e na mesma modalidade, busque um registro que você sabe que
+  existe; nome comum ("Maria") é só sondagem. Controle zerado: busca inconclusiva. Índice e texto completo
+  divergem: num filme, em 29/12/2026, "Maria" deu 0 no texto completo e 1.172 no índice. O aviso "Faça
+  sua busca novamente" é falha: recarregue antes de anotar zero.
+- Relato: contar "Maria" no índice, ano a ano. Onde a conta despenca, suspeite de fim do índice ou de
+  lacuna do livro e confira na imagem.
+- Relato: com o filtro por filme zerado, o da coleção (`c.collectionId=on&f.collectionId=N`) achou batismos.
+  Isso muda o universo da busca: confira livro e paróquia de cada resultado.
+- **Índice de óbito erra idade e filhos.** Relatos de um caso cada: "dias" indexados como "anos", e um
+  filho que a certidão não trazia, com o sobrenome do médico. Leia na imagem a idade por extenso e a linha
+  dos filhos. Filho só no índice: registre a divergência e procure papel próprio dele antes de incluir ou
+  excluir. Para achar criança, tire idade e ano de nascimento da busca.
 
 ### 1.3 Catálogo — `/search/catalog/results`
 

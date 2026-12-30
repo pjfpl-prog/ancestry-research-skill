@@ -203,6 +203,42 @@ por boa.
 
 ---
 
+## 7. Brasil: o que a lei mandava escrever, e o que mandava calar
+
+Marcos, não regras válidas até hoje: consulte a norma da data do assento. O campo previsto orienta o
+pedido, mas podia ficar em branco.
+
+- **1º/01/1889** (Dec. 9.886/1888). Nascimento: naturalidade dos pais, onde casaram, avós (art. 58). Se
+  desse "escandalo", podia omitir pai, mãe ou ambos (art. 59). Filho ilegítimo só levava o nome do pai se
+  ele autorizasse e comparecesse (art. 61). Óbito: filhos legítimos ou naturais reconhecidos (art. 77).
+- **24/05/1890** (Dec. 181/1890). Casamento: se os noivos declarassem, os filhos que já tinham em comum,
+  com nome e idade (art. 29). O casamento os legitimava, salvo se um dos noivos era casado com outra pessoa
+  quando o filho nasceu ou foi concebido (art. 56, § 1º).
+- **1º/01/1917** (Código Civil). Casamento: datas de nascimento ou morte dos pais dos noivos; nome do
+  cônjuge anterior e data em que aquele casamento se dissolveu (art. 195). O texto original vedava reconhecer filho adulterino ou incestuoso (art. 358).
+- **1º/05/1929** (Dec. 18.542/1928). Nascimento: cartório onde os pais casaram (art. 68). Casamento:
+  filhos legitimados (art. 81). Óbito: filhos legítimos ou ilegítimos reconhecidos (art. 91). A certidão
+  podia sair sem dizer que o filho foi legitimado ou reconhecido, salvo pedido expresso (art. 54).
+
+O que isso muda:
+
+- Assento sem o nome do pai, sozinho, não aponta nem exclui ninguém como pai.
+- Filho fora da lista do óbito não está excluído: esses dois decretos só pediam legítimos ou reconhecidos.
+- Filho nascido antes do casamento dos pais não se exclui pela data.
+- Certidão não é o assento. Peça inteiro teor, por escrito, e peça expressamente que conste legitimação,
+  reconhecimento e averbações. Confira a regra atual de acesso.
+
+## 8. Braga: dispensas matrimoniais
+
+Em pesquisa.adb.uminho.pt, busque as palavras dispensa matrimonial e o concelho, sem aspas; só depois
+acrescente um nome, em mais de uma grafia. Testado em 30/12/2026: 476 fichas para Barcelos, nenhuma com
+ficheiro publicado; a
+primeira, de 1714, dava a freguesia dos dois noivos. Anote cota e impedimento: nem toda dispensa é de
+parentesco. Relato: a de parentesco costuma trazer a árvore dos noivos até o antepassado comum. Peça cópia
+ao arquivo se o usuário autorizar.
+
+---
+
 ## Tabela-resumo: o que cada registo nomeia
 
 | Tipo | Nomeia pais da pessoa-alvo? | Dá naturalidade? | Sobe quantos ramos? | Força para quebrar muro |
