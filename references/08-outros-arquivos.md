@@ -77,6 +77,9 @@ passaportes e fundos locais. A cobertura digital é **desigual**:
 002 casamentos, 003 óbitos, 004 mistos — útil para adivinhar o livro certo antes
 de abrir.
 
+**Viana do Castelo, inventários de órfãos.** Relato: as fichas trazem herdeiros com idade e tutor, a
+maioria sem imagem; a busca ignora aspas e mistura concelhos. Leia o processo antes de ligar pessoas.
+
 ---
 
 ## 4. Registo civil e paroquial brasileiro (FamilySearch)
@@ -101,6 +104,9 @@ estado** em coleções como:
 
 **Quando o registo civil falha**, recue para o **paroquial** da mesma localidade
 (a Igreja registava antes do Estado) — e vice-versa.
+
+**Cartório: busca antes da certidão.** Relato: cinco cartórios de São Paulo deram livro, folha e número
+antes de cobrar; um de Mato Grosso do Sul cobrava a busca. Com a autorização do usuário, pergunte primeiro.
 
 ---
 

@@ -17,3 +17,5 @@
 8. Consulte a cobertura vigente de [registros de estrangeiros](https://consulta.an.gov.br/orientacaoDesembarque/3). Um RNE de recadastramento posterior não demonstra custódia do prontuário no arquivo. Verifique a orientação sobre prefixos e datas, procure eventual registro anterior por nome/filiação e peça encaminhamento quando necessário. Não transforme a hipótese de prontuário em documento localizado.
 
 9. Após resposta sobre o fim de um fundo paroquial, distinga a pergunta civil de outra sobre passaportes: são séries diferentes. O casamento anterior à viagem só pode ser uma janela de pesquisa condicional quando o índice declara estado civil; confira a imagem e o vínculo antes de o tornar fato familiar.
+
+Busca por nome em passaportes e registos paroquiais de Portugal: [GeneaPT](20-geneapt.md).

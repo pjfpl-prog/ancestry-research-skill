@@ -239,6 +239,10 @@ A página não é limpa. O escrivão erra, risca, corrige e insere:
   entrelinhado X" = aquela inserção é válida; "não vale o riscado Y" = ignore o riscado.
 - **Repetição/salto**: o escrivão às vezes repete uma linha ou salta; compare com o
   assento anterior e seguinte se algo não fecha.
+- **`digo`**: correção dentro da frase; pode alcançar nome, data, idade, lugar ou relação. Transcreva o
+  trecho antes e depois, diga o que foi corrigido e confira ressalvas no fim e na margem. A transcrição
+  automática pode pular o "digo" e dar os pais errados (relato de um caso). Procure a correção em qualquer
+  divergência, não só para salvar o candidato preferido. Alcance ambíguo: guarde as duas leituras.
 
 Marque `[?]` em qualquer trecho onde a correção tornou a leitura ambígua, e descreva o que
 viu ("nome riscado, ilegível; por cima lê-se `[?]`...").

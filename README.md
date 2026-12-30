@@ -49,11 +49,17 @@ agente a usar as suas próprias contas de arquivo.
 - **[CEPESE](references/17-cepese-emigracao.md)** — índices de emigração portuguesa e
   ponte para localizar processos de passaporte no arquivo detentor; resultado é pista,
   não certidão nem prova de embarque.
+- **[GeneaPT](references/20-geneapt.md)** — busca por nome em passaportes e registos paroquiais
+  portugueses, com ligação à imagem do arquivo; conector opcional para agentes.
 - **AHU (Arquivo Histórico Ultramarino) / Projeto Resgate** — Brasil colonial.
 - **Arquivos Distritais** (AD…) e registo civil/paroquial brasileiro.
 - **Hemerotecas digitais** — Biblioteca Nacional do Brasil, com ferramenta própria
   (`scripts/hemeroteca_bn.py`: lista de edições por termo e PDF da edição **sem CAPTCHA**,
   busca de página pelo OCR, recorte para leitura); Biblioteca Nacional de Portugal.
+- **[Outros países](references/19-outros-paises.md)** — portas de entrada para Itália, Galiza, Alemanha,
+  Polônia e Japão a partir dos papéis do Brasil, com o que foi testado e o que é relato.
+- **[Antepassados indígenas](references/21-antepassados-indigenas.md)** — palavras da época, sobrenomes,
+  aldeamentos e como registrar a memória da família.
 - **APIs públicas complementares** — Arquivo.pt para URLs arquivados e OAI-PMH para
   descrições de catálogos, sempre como fontes de orientação/recuperação delimitada.
 
@@ -252,6 +258,22 @@ genealogias de famílias específicas ou credenciais. Use sempre placeholders (`
   (correlação e arquivo, imigração Portugal-Brasil, inventários e certidões anexas, Gramps,
   APIs públicas e arquivo web, execução guiada, receitas operacionais, pedidos de reprodução ao
   CRAV e emigração pelo CEPESE), além dos modelos de pedido ao CRAV e de cartão de operação.
+
+- **Comunidade do [genealogia-brasil](https://github.com/jotage0410/genealogia-brasil)**, projeto de
+  [jotage0410](https://github.com/jotage0410) sob licença MIT. Ideias de lá, reescritas e conferidas por
+  nós no que cada guia marca como testado:
+
+  | Autor | O que veio | Onde está |
+  |---|---|---|
+  | viniciusdsandrade | teste da Maria, filtro por coleção, erros do índice de óbito, "digo", leis do registro civil, busca no cartório (PRs 303 a 306, 317, 332, 333) | 02, 03, 04, 08 |
+  | oprprfbio | GeneaPT, dispensas de Braga, inventários de Viana, pausa por site, listas japonesas (issues 552, 643, 644, 650 a 652) | 04, 08, 19, 20 |
+  | brunomartinsmv | antepassados indígenas (PR 27) | 21 |
+  | jaopanes | CISEI (PR 257) | 19 |
+  | lchenri | imigrantes do Espírito Santo (issue 238) | 19 |
+  | rodrigoleonessa, lucianolbasso-svg | Antenati (PR 62, issue 213) | 19 |
+  | carloshbcabral | Galiza e Polônia (PRs 41 e 36) | 19 |
+  | henriquedpl, jefterxavier | Alemanha (PRs 182 e 169) | 19 |
+  | gabrielts0 | imigração japonesa (issue 89) | 19 |
 
 ## Integração dos aprendizados de pesquisa — 07/09/2026
 
