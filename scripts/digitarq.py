@@ -408,11 +408,11 @@ def _dia_da_busca(texto, fim=False):
     if re.fullmatch(r"[0-9]{4}", t):
         t += "-12-31" if fim else "-01-01"
     if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", t):
-        raise ValueError("%r nao e uma data: use AAAA ou AAAA-MM-DD" % texto)
+        raise ValueError("%r nao e uma data: use AAAA ou AAAA-MM-DD" % (texto,))
     try:
         datetime.strptime(t, "%Y-%m-%d")
     except ValueError:
-        raise ValueError("%r nao existe no calendario" % texto) from None
+        raise ValueError("%r nao existe no calendario" % (texto,)) from None
     return t
 
 
@@ -480,11 +480,10 @@ def search(session, termo, obj_type="DOCUMENT", limit=30, sort="relevance",
             params["dateFinal"] = ate
 
         data = _get_json(session, SEARCH_URL, params=params, delay=delay)
+        if not isinstance(data, dict):
+            raise DigitarqError("resposta da busca fora do formato esperado; repita. "
+                                "Isto nao e um zero")
         pagina = data.get("results")
-        if not isinstance(pagina, list):
-            notas.append("a API devolveu 'results' fora do formato esperado; "
-                         "paginacao interrompida")
-            break
 
         # O total e relido a cada pagina: se o acervo mudar durante a varredura,
         # e melhor saber do que continuar com um numero congelado.
@@ -499,6 +498,14 @@ def search(session, termo, obj_type="DOCUMENT", limit=30, sort="relevance",
                              "foi alterado, o resultado pode estar incompleto"
                              % (total, novo_total))
             total = novo_total
+
+        if not isinstance(pagina, list) or not all(isinstance(i, dict) for i in pagina):
+            if not resultados:
+                raise DigitarqError("'results' da busca fora do formato esperado; repita. "
+                                    "Isto nao e um zero")
+            notas.append("a API devolveu 'results' fora do formato esperado; "
+                         "paginacao interrompida")
+            break
 
         if not pagina:
             if total is not None and offset < total:
