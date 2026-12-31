@@ -452,7 +452,7 @@ def test_resposta_fora_do_formato_e_erro_e_nao_zero(monkeypatch, resposta):
         digitarq.search(None, "TERMO")
 
 
-@pytest.mark.parametrize("total", ["1e400", '"erro"', "null"])
+@pytest.mark.parametrize("total", ["1e400", '"erro"', "null", "false"])
 def test_total_que_nao_e_numero_nao_vira_zero(monkeypatch, capsys, total):
     monkeypatch.setattr(digitarq, "_get_json", lambda *a, **k: json.loads(
         '{"total": %s, "results": []}' % total))

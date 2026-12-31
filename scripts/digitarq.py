@@ -489,7 +489,7 @@ def search(session, termo, obj_type="DOCUMENT", limit=30, sort="relevance",
         # e melhor saber do que continuar com um numero congelado.
         novo_total = data.get("total")
         try:
-            novo_total = int(novo_total)
+            novo_total = None if isinstance(novo_total, bool) else int(novo_total)
         except (TypeError, ValueError, OverflowError):
             novo_total = None
         if novo_total is not None:
