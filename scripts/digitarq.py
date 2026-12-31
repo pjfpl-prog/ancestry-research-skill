@@ -173,13 +173,14 @@ class ServidorPediuEspera(DigitarqError):
 # --------------------------------------------------------------------------- #
 def _safe_stdout():
     """
-    Consolas Windows em cp1252 rebentam com UnicodeEncodeError ao imprimir nomes
-    fora do latim (verificado). Trocar o erro por '?' e melhor que abortar a
-    pesquisa; a informacao completa continua disponivel com --json.
+    No Windows, a saida redirecionada vai em cp1252: nome fora do latim rebenta, e
+    quem le o --json como UTF-8 recebe erro ate com um "Ze" acentuado (verificado).
+    A saida e sempre UTF-8; errors="replace" fica para o que nem UTF-8 escreve.
     """
-    for stream in (sys.stdout, sys.stderr):
+    # No stderr, o que nem UTF-8 escreve sai como \udcXX: o diagnostico nao perde a letra.
+    for stream, erros in ((sys.stdout, "replace"), (sys.stderr, "backslashreplace")):
         try:
-            stream.reconfigure(errors="replace")
+            stream.reconfigure(encoding="utf-8", errors=erros)
         except (AttributeError, ValueError):  # pragma: no cover
             pass
 

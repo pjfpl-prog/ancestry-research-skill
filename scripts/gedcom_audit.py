@@ -1512,9 +1512,10 @@ def print_human(report: dict, walls_only: bool = False) -> None:
 
 
 def main(argv=None) -> int:
-    for stream in (sys.stdout, sys.stderr):
+    # No stderr, o que nem UTF-8 escreve sai como \udcXX: o diagnostico nao perde a letra.
+    for stream, erros in ((sys.stdout, "replace"), (sys.stderr, "backslashreplace")):
         try:
-            stream.reconfigure(errors="replace")
+            stream.reconfigure(encoding="utf-8", errors=erros)
         except (AttributeError, ValueError):  # pragma: no cover
             pass
 

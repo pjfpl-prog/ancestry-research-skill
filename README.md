@@ -274,6 +274,7 @@ genealogias de famílias específicas ou credenciais. Use sempre placeholders (`
   | carloshbcabral | Galiza e Polônia (PRs 41 e 36) | 19 |
   | henriquedpl, jefterxavier | Alemanha (PRs 182 e 169) | 19 |
   | gabrielts0 | imigração japonesa (issue 89) | 19 |
+  | t1zzo | saída sempre em UTF-8 no Windows (PR 276) | os cinco programas de `scripts/` |
 
 ## Integração dos aprendizados de pesquisa — 07/09/2026
 
