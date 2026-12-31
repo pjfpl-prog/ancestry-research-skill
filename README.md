@@ -265,6 +265,7 @@ genealogias de famílias específicas ou credenciais. Use sempre placeholders (`
 
   | Autor | O que veio | Onde está |
   |---|---|---|
+  | jotage0410 | teste contra recado escondido nos guias (PR 253) | `tests/test_repo_hygiene.py` |
   | viniciusdsandrade | teste da Maria, filtro por coleção, erros do índice de óbito, "digo", leis do registro civil, busca no cartório (PRs 303 a 306, 317, 332, 333) | 02, 03, 04, 08 |
   | oprprfbio | GeneaPT, dispensas de Braga, inventários de Viana, pausa por site, listas japonesas (issues 552, 643, 644, 650 a 652) | 04, 08, 19, 20 |
   | brunomartinsmv | antepassados indígenas; filho nascido depois da morte dos pais, no auditor (PR 27) | 07, 21 |
