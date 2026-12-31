@@ -241,10 +241,12 @@ grava em UTF-16; use `| Out-File arvore.json -Encoding utf8`, que grava em UTF-8
   em `baptism_date`/`baptism_place`; `birth_date`/`birth_place` trazem só o `BIRT`.
 - **Datas impossíveis:** só com datas exatas. Nascimento ou batismo depois do óbito; idade
   ao morrer > 115; pai/mãe **biológico** com menos de 11 ou mais de 70 anos. Sem `BIRT`, o
-  batismo serve de limite: ninguém é batizado antes de nascer.
+  batismo serve de limite: ninguém é batizado antes de nascer. A conta é por aniversários, com a
+  leitura das datas que mais favorece a árvore: `1830` e `1901` podem dar 70 anos, e não há achado.
 - **Datas suspeitas:** o mesmo teste, quando a data é aproximada ou não reconhecida, quando
-  o batismo não chega para concluir, quando não se sabe qual de dois `HUSB` é o pai, ou
-  quando a conta passa do limite por um ano só entre um calendário juliano e outro não. O
+  o batismo não chega para concluir, quando não se sabe qual de dois `HUSB` é o pai,
+  quando outra data do mesmo evento desfaz a conta ou quando o batismo é anterior ao próprio
+  nascimento. O
   vínculo `challenged`, ou mais de um pai ou mãe para a mesma pessoa, ainda que em famílias
   diferentes, nunca passa de suspeita.
 - **Filho depois da morte do pai ou da mãe** (`rule: parent_death`): nascido depois da morte da
