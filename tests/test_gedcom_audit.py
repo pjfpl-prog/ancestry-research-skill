@@ -1749,6 +1749,32 @@ def test_morte_antes_do_nascimento_em_nenhum_calendario(tmp_path, tag, morte, n)
     assert len(rep["birt_as_death"]) == (n if tag == "BIRT" else 0)
 
 
+def test_segunda_data_dentro_do_mesmo_evento_nao_se_perde(tmp_path):
+    for datas in ("1890\n2 DATE 1880", "1880\n2 DATE 1890"):
+        assert _nivel(tmp_path, filhos=[[("BIRT", datas)]], mae=[("DEAT", "1885")]) is None
+
+
+def test_impossivel_nao_depende_da_ordem_das_datas(tmp_path):
+    for passo in (1, -1):
+        rep = auditar(tmp_path, _familia(filhos=[
+            [("BIRT", "10 MAY 1900"), *[("DEAT", "1899"), ("DEAT", "1 APR 1900")][::passo]]]))
+        assert (len(rep["impossible_dates"]), rep["suspicious_dates"]) == (1, [])
+        rep = auditar(tmp_path, _familia(
+            filhos=[[("BIRT", "1930"), ("BIRT", "ABT 1930")][::passo]], pai=[("BIRT", "1850")]))
+        assert (rep["impossible_dates"], len(rep["suspicious_dates"])) == ([], 1)
+        rep = auditar(tmp_path, _familia(filhos=[
+            [("BIRT", "1900"), *[("DEAT", "1890"), ("DEAT", "1950")][::passo]]]))
+        assert rep["impossible_dates"] == rep["birt_as_death"] == []
+
+
+@pytest.mark.parametrize("nasc,morte,n", [
+    ("10 MAY 1900", "1 APR 1900", 1), ("1 APR 1900", "1 APR 1900", 0), ("1900", "1900", 0),
+    ("MAY 1900", "1900", 0), ("ABT 1900", "1900", 0)])
+def test_ordem_dentro_do_mesmo_ano(tmp_path, nasc, morte, n):
+    rep = auditar(tmp_path, _familia(filhos=[[("BIRT", nasc), ("DEAT", morte)]]))
+    assert (len(rep["impossible_dates"]), rep["suspicious_dates"]) == (n, [])
+
+
 def test_familia_coerente_escrita_de_qualquer_jeito_fica_limpa(tmp_path):
     """Familias possiveis, muitas no limite de cada regra: nada pode ser apontado, com
     datas em dia, mes, ano, numeros trocaveis, BEF, AFT, BET, ABT e os dois calendarios. As

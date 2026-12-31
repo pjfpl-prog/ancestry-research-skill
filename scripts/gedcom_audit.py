@@ -583,6 +583,7 @@ class Evento:
     lineno: int
     date: str = ""
     place: str = ""
+    outras: list = field(default_factory=list)      # outras DATE do mesmo evento, uma por Evento
 
 
 @dataclass
@@ -816,6 +817,9 @@ def parse(text: str) -> tuple:
                 elif ln.level == 2 and cur_ev is not None:
                     if ln.tag == "DATE" and not cur_ev.date:
                         cur_ev.date = ln.value
+                    elif ln.tag == "DATE" and ln.value.strip():
+                        # Fora da norma, mas acontece em arvores fundidas: nao se perde.
+                        cur_ev.outras.append(replace(cur_ev, date=ln.value, outras=[]))
                     elif ln.tag == "PLAC" and not cur_ev.place.strip():
                         cur_ev.place = ln.value
                         cont_alvo = (cur_ev, "place")
@@ -1070,7 +1074,7 @@ def leituras_do_evento(ind: "Indi", *tags: str) -> list:
     """[(Faixa, Evento)] de TODAS as ocorrencias datadas. Dois DEAT diferentes nao podem
     dar um resultado ou outro conforme a ordem no ficheiro; e basta uma data que nao se le,
     porque pode ser qualquer uma, para nao haver nenhuma."""
-    lidas = [(leituras_da_data(e.date), e) for e in ind.eventos
+    lidas = [(leituras_da_data(e.date), e) for ev in ind.eventos for e in (ev, *ev.outras)
              if e.tag in tags and e.date.strip()]
     if not all(ls for ls, _ in lidas):
         return []
@@ -1121,6 +1125,12 @@ def cabe_na_ordem(antes: list, depois: list) -> bool:
 
 def _lidas(valor: str) -> list:
     return [(f, None) for f in leituras_da_data(valor)]
+
+
+def _todas_exatas(eventos: list) -> bool:
+    """Das datas do mesmo evento, basta uma aproximada para nao haver certeza, venha ela em
+    primeiro lugar ou nao."""
+    return not any(date_is_approximate(e.date) for _, e in eventos)
 
 
 def _dia_certo(valor: str) -> bool:
@@ -1426,16 +1436,22 @@ def audit(indis: dict, fams: dict, encoding: str, duplicados: list,
         if bat and batismo_contradiz(ind):
             return anos, CONTRADICAO
         todos = pares_possiveis(ultimo_nascimento(ind), todas_depois)
-        return anos, ("" if todos and min(p[1] for p in todos) > teto else ALTERNATIVA)
+        if not todos or min(p[1] for p in todos) <= teto:
+            return anos, ALTERNATIVA
+        firmes = _todas_exatas(todas_depois) and _todas_exatas(
+            leituras_do_evento(ind, *(("CHR", "BAPM") if bat else ("BIRT",))))
+        return anos, "" if firmes else APROX
 
     def depois_da_morte(ind, data, *tags):
-        """(ha achado, ressalva), quando os anos escritos ja estao trocados."""
+        """(ha achado, ressalva), quando o ano da `data` e o da morte ou vem depois."""
         if date_is_approximate(data) or date_is_approximate(ind.deat_date):
-            return True, APROX
+            return parse_year(data) > parse_year(ind.deat_date), APROX
         if cabe_na_ordem(_lidas(data), _lidas(ind.deat_date)):
             return False, ""
-        return True, ALTERNATIVA if cabe_na_ordem(
-            leituras_do_evento(ind, *tags), leituras_do_evento(ind, "DEAT")) else ""
+        antes, mortes = leituras_do_evento(ind, *tags), leituras_do_evento(ind, "DEAT")
+        if cabe_na_ordem(antes, mortes):
+            return True, ALTERNATIVA
+        return True, "" if _todas_exatas(antes + mortes) else APROX
 
     # --- datas impossiveis do proprio individuo ---
     # O batismo e um teto do nascimento, e as conclusoes com ele continuam firmes:
@@ -1448,14 +1464,14 @@ def audit(indis: dict, fams: dict, encoding: str, duplicados: list,
         base = {"id": xref, "name": clean_name(ind.name)}
         by, ty = parse_year(ind.birt_date), parse_year(ind.bapt_date)
         mortes = leituras_do_evento(ind, "DEAT")
-        achou, ressalva = (depois_da_morte(ind, ind.birt_date, "BIRT") if by and by > dy
+        achou, ressalva = (depois_da_morte(ind, ind.birt_date, "BIRT") if by and by >= dy
                            else (False, ""))
         if achou:
             registar_data(report["impossible_dates"], dict(
                 base, birth=ind.birt_date, death=ind.deat_date,
                 issue="nascimento depois do obito", line=ind.birt_lineno or ind.lineno),
                 ressalva)
-        achou, ressalva = (depois_da_morte(ind, ind.bapt_date, "CHR", "BAPM") if ty and ty > dy
+        achou, ressalva = (depois_da_morte(ind, ind.bapt_date, "CHR", "BAPM") if ty and ty >= dy
                            else (False, ""))
         if achou:
             registar_data(report["impossible_dates"], dict(
@@ -1522,9 +1538,10 @@ def audit(indis: dict, fams: dict, encoding: str, duplicados: list,
             maximo = mais_anos(_lidas(pn), _lidas(cn))
             if maximo is not None and maximo >= MIN_PARENT_AGE:
                 return None
-            maximo = mais_anos(leituras_do_evento(pai, *(("CHR", "BAPM") if pbat else ("BIRT",))),
-                               nasc_filho)
-            outra = ALTERNATIVA if maximo is None or maximo >= MIN_PARENT_AGE else ""
+            nasc_pai = leituras_do_evento(pai, *(("CHR", "BAPM") if pbat else ("BIRT",)))
+            maximo = mais_anos(nasc_pai, nasc_filho)
+            outra = (ALTERNATIVA if maximo is None or maximo >= MIN_PARENT_AGE
+                     else "" if _todas_exatas(nasc_pai + nasc_filho) else APROX)
         item = {"id": child.xref, "name": clean_name(child.name),
                 "birth": cn, "parent_birth": pn,
                 "line": (child.bapt_lineno if cbat else child.birt_lineno) or child.lineno}
@@ -1692,8 +1709,8 @@ def audit(indis: dict, fams: dict, encoding: str, duplicados: list,
             razoes.append("BIRT (%d) posterior ao filho mais velho (%d%s); a data parece ser "
                           "de obito" % (by, ecy, ", batismo" if ecy_batismo else ""))
         dy = parse_year(ind.deat_date)
-        if dy is not None and by > dy and not date_is_approximate(
-                ind.deat_date) and not cabe_na_ordem(_lidas(ind.birt_date), _lidas(ind.deat_date)):
+        if dy is not None and by > dy and depois_da_morte(
+                ind, ind.birt_date, "BIRT") == (True, ""):
             razoes.append("BIRT (%d) > DEAT (%d); campos possivelmente trocados" % (by, dy))
         if razoes:
             report["birt_as_death"].append({
