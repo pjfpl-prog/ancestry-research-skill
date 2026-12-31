@@ -1340,13 +1340,17 @@ def audit(indis: dict, fams: dict, encoding: str, duplicados: list,
             return APROX
         return CALENDARIO if excesso == 1 and calendarios_diferentes(a, b) else ""
 
-    def mais_conclusivo(achados):
+    def mais_conclusivo(achados, vinculo=""):
         """Um achado por teste: o primeiro sem ressalva; sem nenhum, o da
-        referencia principal. O batismo de quem tem BIRT so entra se provar."""
+        referencia principal. O batismo de quem tem BIRT so entra se provar.
+        A duvida do `vinculo` junta-se depois da escolha: antes, tirava a prova ao
+        batismo e o achado desaparecia em vez de descer a suspeita."""
         firme = next((a for a in achados if a and not a[1]), None)
         escolhido = firme or (achados[0] if achados else None)
         if escolhido:
-            registar_data(report["impossible_dates"], *escolhido)
+            item, ressalva = escolhido
+            registar_data(report["impossible_dates"], item, ressalva or vinculo)
+        return bool(escolhido)
 
     # --- datas impossiveis do proprio individuo ---
     # O batismo e um teto do nascimento, e as conclusoes com ele continuam firmes:
@@ -1421,7 +1425,7 @@ def audit(indis: dict, fams: dict, encoding: str, duplicados: list,
                 and _anos_completos(nasceu.fim, filho_nasceu.inicio) <= MAX_PARENT_AGE)
 
     # --- idade do pai/mae ao ter o filho (so ligacoes BIOLOGICAS, por genitor) ---
-    def conferir_idade(child, cn, cbat, pai, pn, pbat, vinculo):
+    def conferir_idade(child, cn, cbat, pai, pn, pbat):
         """(item, ressalva), ou None se a idade for plausivel."""
         gap = parse_year(cn) - parse_year(pn)
         item = {"id": child.xref, "name": clean_name(child.name),
@@ -1449,19 +1453,17 @@ def audit(indis: dict, fams: dict, encoding: str, duplicados: list,
             excesso, frouxo = gap - MAX_PARENT_AGE, cbat
         else:
             return None
-        return item, (ressalva_de(cn, pn, excesso) or vinculo
-                      or (BATISMO if frouxo else ""))
+        return item, (ressalva_de(cn, pn, excesso) or (BATISMO if frouxo else ""))
 
     idade_acusada = set()
     for filho in links:
         child = indis[filho]
         refs_filho = referencias_nascimento(child)
         for papel, pai, vinculo in genitores_de(filho):
-            achados = [conferir_idade(child, cn, cbat, pai, pn, pbat, vinculo)
+            achados = [conferir_idade(child, cn, cbat, pai, pn, pbat)
                        for cn, cbat in refs_filho
                        for pn, pbat in referencias_nascimento(pai)]
-            mais_conclusivo(achados)
-            if any(achados):
+            if mais_conclusivo(achados, vinculo):
                 idade_acusada.add((filho, papel, pai.xref))
 
     # --- filho nascido depois da morte do genitor, e mae acima dos 55 ---

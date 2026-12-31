@@ -1567,3 +1567,13 @@ def test_anos_completos_contra_o_calendario_do_python():
         a, b = sorted(date.fromordinal(rng.randint(550000, 740000)) for _ in range(2))
         assert (ga._anos_completos(a.toordinal() + 1721425, b.toordinal() + 1721425)
                 == b.year - a.year - ((b.month, b.day) < (a.month, a.day)))
+
+
+def test_vinculo_contestado_nao_cala_o_que_o_batismo_prova(tmp_path):
+    """O BIRT aproximado fecha com a mae; o batismo, 44 anos antes dela, nao. Contestado o
+    vinculo, o achado sumia em vez de descer a suspeita."""
+    for famc, esperado in (("", "impossible_dates"), ("2 STAT challenged\n", "suspicious_dates")):
+        rep = auditar(tmp_path, _familia(
+            filhos=[[("BIRT", "ABT 1922"), ("BAPM", "JUN 1855")]], mae=[("BIRT", "1899")],
+            famc=famc))
+        assert ["@M@" in i["issue"] for i in rep[esperado]] == [True]
