@@ -381,7 +381,7 @@ def _files_label(item):
         return "?"
     try:
         return str(int(valor))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):      # 1e400 no JSON vira infinito
         return "?"
 
 
@@ -491,7 +491,7 @@ def search(session, termo, obj_type="DOCUMENT", limit=30, sort="relevance",
         novo_total = data.get("total")
         try:
             novo_total = int(novo_total)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             novo_total = None
         if novo_total is not None:
             if total is not None and novo_total != total:
@@ -575,7 +575,8 @@ def cmd_search(args):
     if not resultados:
         # Quem guarda so a saida normal nao pode ficar com um zero que o site nao disse.
         print("(busca INCOMPLETA: o site diz haver %d e nao enviou nenhum; repita)" % total
-              if total else "(sem resultados)")
+              if total else "(sem resultados)" if total == 0
+              else "(o site nao disse quantos ha, e isto nao e um zero; repita)")
         for n in notas:
             sys.stderr.write("Aviso: %s\n" % n)
         return
@@ -604,6 +605,8 @@ def cmd_details(args):
     _guid(args.guid)
     session = _session()
     data = _get_json(session, DETAILS_URL.format(guid=args.guid))
+    if not isinstance(data, dict):
+        raise DigitarqError("ficha fora do formato esperado; repita a consulta")
 
     if args.json:
         print(json.dumps(data, ensure_ascii=False, indent=2))

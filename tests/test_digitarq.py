@@ -450,3 +450,20 @@ def test_resposta_fora_do_formato_e_erro_e_nao_zero(monkeypatch, resposta):
     monkeypatch.setattr(digitarq, "_get_json", lambda *a, **k: resposta)
     with pytest.raises(digitarq.DigitarqError, match="nao e um zero"):
         digitarq.search(None, "TERMO")
+
+
+@pytest.mark.parametrize("total", ["1e400", '"erro"', "null"])
+def test_total_que_nao_e_numero_nao_vira_zero(monkeypatch, capsys, total):
+    monkeypatch.setattr(digitarq, "_get_json", lambda *a, **k: json.loads(
+        '{"total": %s, "results": []}' % total))
+    monkeypatch.setattr(sys, "argv", ["digitarq.py", "search", "TERMO"])
+    digitarq.main()
+    saida = capsys.readouterr().out
+    assert "nao e um zero" in saida and "sem resultados" not in saida
+
+
+def test_quantidade_infinita_e_ficha_vazia(monkeypatch):
+    assert digitarq._files_label({"filesCount": float("inf")}) == "?"
+    monkeypatch.setattr(digitarq, "_get_json", lambda *a, **k: None)
+    monkeypatch.setattr(sys, "argv", ["digitarq.py", "details", "0" * 32])
+    assert digitarq.main() == 1
