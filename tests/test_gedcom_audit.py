@@ -1126,15 +1126,16 @@ def test_pedi_other_nao_volta_ao_teste_por_causa_do_frel(tmp_path, marcas):
     assert rep["impossible_dates"] == rep["birt_as_death"] == []
 
 
-@pytest.mark.parametrize("nasc_pai,onde", [("@#DJULIAN@ 31 DEC 1899", "suspicious_dates"),
-                                           ("@#DJULIAN@ 31 DEC 1898", "impossible_dates")])
-def test_limite_de_idade_passado_por_um_ano_entre_calendarios(tmp_path, nasc_pai, onde):
-    """31 DEC 1899 juliano e 12 JAN 1900: 70 e 115 anos, e nao 71 e 116."""
+@pytest.mark.parametrize("nasc_pai,onde,n", [("@#DJULIAN@ 31 DEC 1899", "suspicious_dates", 1),
+                                             ("@#DJULIAN@ 31 DEC 1898", "impossible_dates", 2)])
+def test_limite_de_idade_passado_por_um_ano_entre_calendarios(tmp_path, nasc_pai, onde, n):
+    """31 DEC 1899 juliano e 12 JAN 1900: 70 e 115 anos, e nao 71 e 116. Os 70 ja nao
+    levantam suspeita, porque a conta ve o dia; os 115 continuam a passar por um ano."""
     rep = auditar(tmp_path, gedcom(
         pessoa("@I1@", nasc_pai, "20 JAN 2015", "1 FAMS @F1@\n"),
         pessoa("@I2@", "20 JAN 1970", extra="1 FAMC @F1@\n"), FAMILIA % ""))
-    assert len(rep[onde]) == 2
-    assert len(rep["impossible_dates"]) + len(rep["suspicious_dates"]) == 2
+    assert len(rep[onde]) == n
+    assert len(rep["impossible_dates"]) + len(rep["suspicious_dates"]) == n
 
 
 def test_birt_aproximado_nao_esconde_o_que_o_batismo_prova(tmp_path):
@@ -1483,3 +1484,86 @@ def test_familia_possivel_nunca_e_acusada(tmp_path):
             filhos=[[("BIRT", escrita(parto))]],
             mae=[("DEAT", escrita(mae))], pai=[("DEAT", escrita(pai))]))
         assert not _achados(rep, "parent_death"), _achados(rep, "parent_death")
+
+
+# Casos levantados na revisao adversarial antes de publicar.
+@pytest.mark.parametrize("morte,nasc,esperado", [
+    ("BEF 1900", "1 JAN 1900", "suspeita"),            # morreu ate 31 DEC 1899
+    ("BEF 1900", "1 JAN 1901", "impossivel"),
+    ("BEF JAN 1900", "31 DEC 1899", None),
+    ("TO 1900", "1 JAN 1901", "suspeita"),             # TO inclui o ano
+    ("1900", "AFT 1900", "suspeita"),
+    ("1900", "FROM 1900", None),
+    ("29 FEB 1900", "2 MAR 1900", None),               # so juliano: 13 MAR no gregoriano
+    ("1900-02-29", "2 MAR 1900", None),
+])
+def test_limites_do_qualificador_e_dia_que_so_existe_no_juliano(tmp_path, morte, nasc, esperado):
+    assert _nivel(tmp_path, filhos=[[("BIRT", nasc)]], mae=[("DEAT", morte)]) == esperado
+
+
+@pytest.mark.parametrize("a,b", [("@#DGREGORIAN@ 1 JAN 1901", "8 SEP 1901"),
+                                 ("@#DJULIAN@ 1 JAN 1901", "8 SEP 1901")])
+def test_irmaos_com_calendario_incerto_nao_sao_acusados(tmp_path, a, b):
+    """250 dias viravam 237: a margem de 13 dias encurtava o que ja era possivel."""
+    assert _nivel(tmp_path, "sibling_gap", filhos=[[("BIRT", a)], [("BIRT", b)]]) is None
+
+
+@pytest.mark.parametrize("stats", [("proven", "challenged"), ("challenged", "proven")])
+def test_ordem_do_stat_nao_muda_o_resultado(tmp_path, stats):
+    famc = "2 STAT %s\n1 FAMC @F@\n2 STAT %s\n" % stats
+    assert _nivel(tmp_path, filhos=[[("BIRT", "1890")]], mae=[("DEAT", "1880")],
+                  famc=famc) == "suspeita"
+
+
+@pytest.mark.parametrize("nasc,mae,anos", [
+    ("1 JAN 1906", [("BIRT", "1 JAN 1850")], 56),      # no proprio dia dos 56
+    ("31 DEC 1905", [("BIRT", "1 JAN 1850")], None),
+    ("31 DEC 1860", [("BIRT", "1 JAN 1804")], 56),     # e nao 57
+    ("1860", [("BIRT", "AFT 1800"), ("CHR", "1801")], 58),
+])
+def test_idade_da_mae_conta_aniversarios(tmp_path, nasc, mae, anos):
+    achados = _achados(auditar(tmp_path, _familia(filhos=[[("BIRT", nasc)]], mae=mae)),
+                       "mother_age")
+    assert [("%d anos" % anos) in i["issue"] for _, i in achados] == ([True] if anos else [])
+
+
+@pytest.mark.parametrize("nasc,n", [("1 JAN 1901", 0), ("31 DEC 1901", 1)])
+def test_pai_de_70_anos_completos_nao_e_acusado(tmp_path, nasc, n):
+    rep = auditar(tmp_path, _familia(filhos=[[("BIRT", nasc)]], pai=[("BIRT", "31 DEC 1830")]))
+    assert len(rep["impossible_dates"] + rep["suspicious_dates"]) == n
+
+
+def test_relatorio_cita_o_obito_que_usou_na_conta(tmp_path):
+    texto = _familia(filhos=[[("BIRT", "1 JAN 1890")]],
+                     mae=[("DEAT", "1 JAN 1880"), ("DEAT", "31 DEC 1889")])
+    (_, item), = _achados(auditar(tmp_path, texto), "parent_death")
+    assert (item["parent_death"], item["days_after"]) == ("31 DEC 1889", 1)
+    n = item["parent_line"]
+    assert texto.splitlines()[n - 1:n + 1] == ["1 DEAT", "2 DATE 31 DEC 1889"]
+
+
+@pytest.mark.parametrize("stat", ["", "2 STAT challenged\n"])
+def test_idade_da_mesma_mae_em_duas_familias_conta_uma_vez(tmp_path, stat):
+    rep = auditar(tmp_path, _familia(
+        filhos=[[("BIRT", "1890")]], mae=[("BIRT", "1885")],
+        famc="1 FAMC @F2@\n" + stat, fams_a_mais="0 @F2@ FAM\n1 WIFE @M@\n1 CHIL @C0@\n"))
+    assert (len(rep["impossible_dates"]), len(rep["suspicious_dates"])) == (1, 0)
+
+
+@pytest.mark.parametrize("quem,batismo,esperado", [
+    ("mae", "1 JAN 1891", None), ("mae", "2 JAN 1891", "suspeita"),     # 365 e 366 dias
+    ("pai", "7 NOV 1891", None), ("pai", "8 NOV 1891", "suspeita"),     # 675 e 676
+])
+def test_limite_exato_so_com_batismo(tmp_path, quem, batismo, esperado):
+    assert _nivel(tmp_path, filhos=[[("CHR", batismo)]],
+                  **{quem: [("DEAT", "1 JAN 1890")]}) == esperado
+
+
+def test_anos_completos_contra_o_calendario_do_python():
+    import random
+    from datetime import date
+    rng = random.Random(5)
+    for _ in range(3000):
+        a, b = sorted(date.fromordinal(rng.randint(550000, 740000)) for _ in range(2))
+        assert (ga._anos_completos(a.toordinal() + 1721425, b.toordinal() + 1721425)
+                == b.year - a.year - ((b.month, b.day) < (a.month, a.day)))

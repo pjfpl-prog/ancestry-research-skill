@@ -243,9 +243,11 @@ python scripts/gedcom_audit.py caminho/para/arvore.ged --encoding cp1252
 - **Filho depois da morte do pai ou da mãe** (`rule: parent_death`): nascido depois da morte da
   mãe, ou mais de 310 dias depois da do pai. A conta usa o menor intervalo que as datas
   permitem: `JAN 1900` pode ser dia 1 ou 31, e `BEF` não tem início. Se alguma leitura fecha,
-  não há achado. Só é **impossível** acima de um ano e com nascimento antes de 1950; o resto é
-  suspeita. Só com batismo, avisa a partir de um ano, e só como suspeita: batizar depois da
-  morte da mãe é normal. `parent_death` e `days_after` vêm no `--json`.
+  não há achado. Só é **impossível** a partir de 366 dias e com nascimento antes de 1950; o resto é
+  suspeita. Só com batismo, avisa a partir de 366 dias da morte da mãe, ou de 676 da do pai, e só
+  como suspeita: batizar depois da morte da mãe é normal. Duas datas sem calendário declarado
+  contam como do mesmo; se uma vier de livro juliano, declare `@#DJULIAN@`, senão até 13 dias de
+  diferença podem ser falsos. `parent_death` e `days_after` vêm no `--json`.
 - **Mãe acima dos 55** (`mother_age`) e **irmãos da mesma mãe com 2 a 239 dias entre eles**
   (`sibling_gap`): sempre suspeita. O segundo pode ser gêmeos registados em dias diferentes, data
   trocada, a mesma pessoa em duas fichas ou duas famílias juntas.
