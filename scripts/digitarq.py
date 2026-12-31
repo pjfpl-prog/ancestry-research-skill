@@ -399,23 +399,30 @@ def _datas_of(item):
 # --------------------------------------------------------------------------- #
 # Busca com paginacao
 # --------------------------------------------------------------------------- #
+def _dia_da_busca(texto, fim=False):
+    """
+    AAAA ou AAAA-MM-DD, sempre devolvido com dia. O ano sozinho vira o seu primeiro ou
+    ultimo dia, porque o servidor responde HTTP 500 a "1850". ValueError se nao for data.
+    """
+    t = str(texto).strip()
+    if re.fullmatch(r"[0-9]{4}", t):
+        t += "-12-31" if fim else "-01-01"
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", t):
+        raise ValueError("%r nao e uma data: use AAAA ou AAAA-MM-DD" % texto)
+    try:
+        datetime.strptime(t, "%Y-%m-%d")
+    except ValueError:
+        raise ValueError("%r nao existe no calendario" % texto) from None
+    return t
+
+
 def _data_da_busca(fim):
-    """
-    Tipo do argparse para --de/--ate: AAAA ou AAAA-MM-DD. O ano sozinho vira o seu
-    primeiro ou ultimo dia, porque o servidor responde HTTP 500 a "1850".
-    """
+    """O mesmo, como tipo do argparse para --de/--ate."""
     def data(texto):
-        t = texto.strip()
-        if re.fullmatch(r"[0-9]{4}", t):
-            t += "-12-31" if fim else "-01-01"
         try:
-            if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", t):
-                raise ValueError
-            datetime.strptime(t, "%Y-%m-%d")
-        except ValueError:
-            raise argparse.ArgumentTypeError(
-                "%r nao e uma data: use AAAA ou AAAA-MM-DD" % texto) from None
-        return t
+            return _dia_da_busca(texto, fim)
+        except ValueError as e:
+            raise argparse.ArgumentTypeError(str(e)) from None
     return data
 
 
@@ -440,6 +447,11 @@ def search(session, termo, obj_type="DOCUMENT", limit=30, sort="relevance",
         raise DigitarqError("sort invalido: %r. Aceites: %s" % (sort, ", ".join(SORT_FIELDS)))
     if limit is None or limit < 1:
         raise DigitarqError("--max tem de ser >= 1")
+    try:
+        # Aqui, e nao so no argparse: quem importa search() tambem pode passar "1850".
+        de, ate = de and _dia_da_busca(de), ate and _dia_da_busca(ate, fim=True)
+    except ValueError as e:
+        raise DigitarqError(str(e)) from None
     if de and ate and de > ate:
         # O servidor responde 0 a um periodo ao contrario, sem dizer porque.
         raise DigitarqError("--de (%s) e posterior a --ate (%s)" % (de, ate))
@@ -552,7 +564,9 @@ def cmd_search(args):
 
     print("Total de resultados: %s" % (total if total is not None else "?"))
     if not resultados:
-        print("(sem resultados)")
+        # Quem guarda so a saida normal nao pode ficar com um zero que o site nao disse.
+        print("(busca INCOMPLETA: o site diz haver %d e nao enviou nenhum; repita)" % total
+              if total else "(sem resultados)")
         for n in notas:
             sys.stderr.write("Aviso: %s\n" % n)
         return
