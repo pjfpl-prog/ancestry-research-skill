@@ -14,6 +14,7 @@ subcomandos:
            Ex.:  python digitarq.py search "TERMO"
                  python digitarq.py search "PT/TT/PRQ" --max 50 --sort reference_code
                  python digitarq.py search "TERMO" --with-images --json
+                 python digitarq.py search "TERMO" --de 1850 --ate 1859
 
   details  Mostra a ficha descritiva de um documento (descricao, filiacao,
            datas, codigo de referencia, GUID do pai). Para a Inquisicao traz o
@@ -399,8 +400,43 @@ def _datas_of(item):
 # --------------------------------------------------------------------------- #
 # Busca com paginacao
 # --------------------------------------------------------------------------- #
+def _dia_da_busca(texto, fim=False):
+    """
+    AAAA ou AAAA-MM-DD, sempre devolvido com dia. O ano sozinho vira o seu primeiro ou
+    ultimo dia, porque o servidor responde HTTP 500 a "1850". ValueError se nao for data.
+    """
+    t = str(texto).strip()
+    if re.fullmatch(r"[0-9]{4}", t):
+        t += "-12-31" if fim else "-01-01"
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", t):
+        raise ValueError("%r nao e uma data: use AAAA ou AAAA-MM-DD" % texto)
+    try:
+        datetime.strptime(t, "%Y-%m-%d")
+    except ValueError:
+        raise ValueError("%r nao existe no calendario" % texto) from None
+    return t
+
+
+def _data_da_busca(fim):
+    """O mesmo, como tipo do argparse para --de/--ate."""
+    def data(texto):
+        try:
+            return _dia_da_busca(texto, fim)
+        except ValueError as e:
+            raise argparse.ArgumentTypeError(str(e)) from None
+    return data
+
+
+NOTA_DATAS = ("o filtro de datas do DigitArq so traz documento que cabe INTEIRO no periodo: "
+              "livro que comeca antes ou acaba depois, e ficha sem data, ficam de fora. A data "
+              "e a da ficha no catalogo, nao a de tudo o que o documento conta. "
+              "Zero aqui nao prova nada. Para achar o livro que cobre um ano, repita sem "
+              "--de/--ate, com --sort dateInitial")
+
+
 def search(session, termo, obj_type="DOCUMENT", limit=30, sort="relevance",
-           order="asc", with_images=False, delay=DEFAULT_DELAY, avisar=None):
+           order="asc", with_images=False, delay=DEFAULT_DELAY, avisar=None,
+           de=None, ate=None):
     """
     Pagina a busca ate reunir `limit` resultados ou esgotar o total.
 
@@ -412,8 +448,16 @@ def search(session, termo, obj_type="DOCUMENT", limit=30, sort="relevance",
         raise DigitarqError("sort invalido: %r. Aceites: %s" % (sort, ", ".join(SORT_FIELDS)))
     if limit is None or limit < 1:
         raise DigitarqError("--max tem de ser >= 1")
+    try:
+        # Aqui, e nao so no argparse: quem importa search() tambem pode passar "1850".
+        de, ate = de and _dia_da_busca(de), ate and _dia_da_busca(ate, fim=True)
+    except ValueError as e:
+        raise DigitarqError(str(e)) from None
+    if de and ate and de > ate:
+        # O servidor responde 0 a um periodo ao contrario, sem dizer porque.
+        raise DigitarqError("--de (%s) e posterior a --ate (%s)" % (de, ate))
     teto = min(limit, HARD_CAP)
-    notas = []
+    notas = [NOTA_DATAS] if de or ate else []
     if limit > HARD_CAP:
         notas.append("pedido de %d cortado no teto de %d resultados por execucao "
                      "(acima disto, localize o livro e use o subcomando images)"
@@ -430,6 +474,10 @@ def search(session, termo, obj_type="DOCUMENT", limit=30, sort="relevance",
             params["sortOrder"] = order
         if with_images:
             params["hasImages"] = "true"
+        if de:
+            params["dateInitial"] = de
+        if ate:
+            params["dateFinal"] = ate
 
         data = _get_json(session, SEARCH_URL, params=params, delay=delay)
         pagina = data.get("results")
@@ -453,6 +501,10 @@ def search(session, termo, obj_type="DOCUMENT", limit=30, sort="relevance",
             total = novo_total
 
         if not pagina:
+            if total is not None and offset < total:
+                notas.append("o servidor anuncia %d resultados e mandou uma pagina vazia em "
+                             "fromIndex=%d: a busca ficou INCOMPLETA, nao e um zero"
+                             % (total, offset))
             break
 
         antes = len(resultados)
@@ -503,7 +555,7 @@ def cmd_search(args):
     resultados, total, notas = search(
         session, args.termo, obj_type=args.obj_type, limit=args.max,
         sort=args.sort, order=args.order, with_images=args.with_images,
-        delay=args.delay)
+        delay=args.delay, de=args.de, ate=args.ate)
 
     if args.json:
         print(json.dumps({"total": total, "returned": len(resultados),
@@ -513,7 +565,9 @@ def cmd_search(args):
 
     print("Total de resultados: %s" % (total if total is not None else "?"))
     if not resultados:
-        print("(sem resultados)")
+        # Quem guarda so a saida normal nao pode ficar com um zero que o site nao disse.
+        print("(busca INCOMPLETA: o site diz haver %d e nao enviou nenhum; repita)" % total
+              if total else "(sem resultados)")
         for n in notas:
             sys.stderr.write("Aviso: %s\n" % n)
         return
@@ -1439,6 +1493,13 @@ def build_parser():
                           help="Sentido da ordenacao (ignorado com --sort relevance).")
     p_search.add_argument("--with-images", action="store_true",
                           help="Filtra no SERVIDOR so documentos com imagens (hasImages=true).")
+    p_search.add_argument("--de", type=_data_da_busca(False), metavar="DATA",
+                          help="So documentos que comecam nesta data ou depois (AAAA ou "
+                               "AAAA-MM-DD).")
+    p_search.add_argument("--ate", type=_data_da_busca(True), metavar="DATA",
+                          help="So documentos que acabam nesta data ou antes. Com --de, o "
+                               "documento tem de caber INTEIRO no periodo: serve para "
+                               "processo ou passaporte, nao para achar o livro de um ano.")
     p_search.add_argument("--delay", type=_segundos(0.0, 60.0), default=DEFAULT_DELAY,
                           help="Pausa em segundos entre pedidos (padrao: %.1f)." % DEFAULT_DELAY)
     p_search.add_argument("--json", action="store_true",
