@@ -1784,6 +1784,13 @@ def test_uma_data_aproximada_entre_varias_tira_a_certeza_em_qualquer_ordem(tmp_p
         assert (len(rep["impossible_dates"]), rep["suspicious_dates"]) == (1, [])
 
 
+def test_batismo_exato_prova_a_idade_com_dois_nascimentos_aproximados(tmp_path):
+    for passo in (1, -1):
+        rep = auditar(tmp_path, _familia(filhos=[[("BIRT", "1902")]], pai=[
+            *[("BIRT", "ABT 1832"), ("BIRT", "ABT 1823")][::passo], ("CHR", "1830")]))
+        assert (len(rep["impossible_dates"]), rep["suspicious_dates"]) == (1, [])
+
+
 @pytest.mark.parametrize("pai,filho,n", [
     ("31 DEC 1880", "1 JAN 1891", 1), ("31 DEC 1880", "31 DEC 1891", 0), ("1880", "1891", 0)])
 def test_pai_de_10_anos_na_vespera_dos_11(tmp_path, pai, filho, n):
