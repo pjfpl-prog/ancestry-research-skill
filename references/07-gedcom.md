@@ -221,7 +221,9 @@ python scripts/gedcom_audit.py caminho/para/arvore.ged --encoding cp1252
 ```
 
 A saída destes programas é sempre **UTF-8**, mas o PowerShell pode trocá-la no caminho. Antes de
-passar por `|` ou guardar, rode `[Console]::OutputEncoding = [Text.Encoding]::UTF8`. No 5.1, o `>`
+passar por `|` ou guardar, rode
+`$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)` (o primeiro vale para
+o texto que segue a outro programa, e no 5.1 vem em ASCII). No 5.1, o `>`
 grava em UTF-16; use `| Out-File arvore.json -Encoding utf8`, que grava em UTF-8 com marca no início
 (em Python, leia com `encoding="utf-8-sig"`).
 
