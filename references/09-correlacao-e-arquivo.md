@@ -18,6 +18,7 @@ o acervo para conferência. Os exemplos são neutros; os casos reais ficam no pr
   lavratura tardia e emissão de certidão são eventos/datas distintos.
 - Havendo pais/cônjuge incompatíveis, registre o candidato separado e a razão da exclusão.
   Campo ausente mantém incerteza; não equivale a incompatibilidade.
+- "Falecido", no casamento de um filho, ou "viúva por morte de Fulano" dá uma data-limite para a morte.
 - Um filho que declara nascimento no país de origem pode orientar busca de migração dos
   pais, mas a cronologia permanece condicional até confirmar identidade. Não suponha uma
   única viagem nem casamento antes do primeiro filho.
@@ -122,6 +123,9 @@ outra ação pendente de aprovação.
 
 Prepare perguntas não indutivas, em ordem de utilidade: quem guarda certidões, nomes de
 nascimento/casada e apelidos, datas aproximadas, cartório/igreja, viagens e correspondência.
+Quatro perguntas que costumam faltar: alguém foi registado já crescido? Alguém foi criado por outra
+família? Alguém mudou de nome? Quem guarda certificado de reservista ou carteira de identidade antiga?
+Relatos: o certificado pode trazer os pais, e a identidade, o cartório, o livro e a folha da certidão.
 Aceite respostas parciais e pergunte quem recorda ou qual documento sustenta a resposta.
 Não ofereça a data que deseja confirmar como sugestão de memória.
 Registe informante, data do relato e ambiguidade literal; “ano A ou B” não vira intervalo

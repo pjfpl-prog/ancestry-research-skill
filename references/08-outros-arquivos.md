@@ -66,6 +66,10 @@ passaportes e fundos locais. A cobertura digital é **desigual**:
   restrição de reprodução.
 
 **Regra de procura por uma paróquia**
+0. Para saber que livros existem, abra a freguesia em **[tombo.pt](https://tombo.pt/)** (distrito,
+   concelho, freguesia): lista batismos, casamentos e óbitos com as datas e o link da ficha no
+   arquivo. Testado em 31/12/2026: um livro de Albufeira abriu pelo GUID do link em
+   `digitarq.py details`. O portal é particular; a cobertura que vale é a do arquivo.
 1. Tente o **DigitArq** (reference code `PT/TT/PRQ/...` quando o fundo está na
    Torre do Tombo) — ver `01-portugal-torre-do-tombo-digitarq.md`.
 2. Se não houver imagem, procure a **mesma paróquia no catálogo do FamilySearch**
@@ -76,6 +80,14 @@ passaportes e fundos locais. A cobertura digital é **desigual**:
 **Séries** seguem a mesma lógica em quase todo o lado: 001 baptismos,
 002 casamentos, 003 óbitos, 004 mistos — útil para adivinhar o livro certo antes
 de abrir.
+
+**Aveiro, passaportes de 1882 a 1965.** Índice no FamilySearch, coleção 1923672:
+`/search/record/results?q.surname=APELIDO&f.collectionId=1923672`. Testado em 31/12/2026: 1.774 fichas
+para um apelido comum; algumas trazem os pais e a freguesia de nascimento, outras só o ano. Não abrimos
+as imagens.
+
+**[Record Atlas](https://recordatlas.org/)** diz que livros há para um lugar, em muitos países. Abrimos só
+a página inicial; confirme sempre no arquivo.
 
 **Viana do Castelo, inventários de órfãos.** Relato: as fichas trazem herdeiros com idade e tutor, a
 maioria sem imagem; a busca ignora aspas e mistura concelhos. Leia o processo antes de ligar pessoas.

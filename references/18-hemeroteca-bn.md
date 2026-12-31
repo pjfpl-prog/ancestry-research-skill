@@ -117,6 +117,9 @@ acesso funcionando:
 "Sou-\nza" não casa com "Souza". O script faz isso (`normalizar`), e também tira acento e põe em
 minúsculas, porque o OCR da BN é insensível a acento.
 
+**A frase também inventa.** Relato: a busca junta o fim de uma coluna com o começo da outra, e 4 de 5
+achados eram falsos. Só vale o que se lê na imagem.
+
 **Tenha um plano B com uma palavra só.** Se o termo inteiro não casar em nenhuma página da edição,
 repita com a palavra que mais distingue (em geral o sobrenome); o OCR quebra nomes com frequência
 ("fra nklin"). O script repete com a **palavra mais longa** (em empate, a última) e **diz que fez**

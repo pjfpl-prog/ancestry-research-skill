@@ -55,6 +55,24 @@ Dicas:
 - Se há registro tardio, procure também o contemporâneo no lugar de nascimento. Não
   confunda a data ou o local de lavratura com os do evento.
 
+**Testado em 31/12/2026**, com conta gratuita, em onze buscas com uns 10 segundos entre elas:
+
+- **"Exato" no nome da mãe exige o começo do nome.** Mesmo sobrenome e mesmo pai: mãe `Aparecida` deu
+  3 fichas; mãe `Maria Aparecida`, outras 3, nenhuma repetida. Para nome composto, faça as duas buscas e
+  mais uma sem "exato".
+- **Listar um filme inteiro.** `q.filmNumber=NÚMERO&q.surname=*&count=100` traz o índice do filme sem
+  pedir nome. Some o período com `q.deathLikeDate.from=1900&q.deathLikeDate.to=1905&q.deathLikeDate.exact=on`
+  (`birthLikeDate`, `marriageLikeDate`) e só o prenome do pai (`q.fatherGivenName=Manoel`): num filme de
+  33.870 registros, sobraram 16. Serve para o sobrenome que o índice escreveu errado.
+- **A lista para antes do fim.** Com 33.870 resultados, o site só oferecia 49 páginas de 100. Divida por
+  período até caber.
+- **A data do índice também erra.** Nessa lista veio um "falecimento em 1900" de quem nasceu em 1942. Use
+  o período para reduzir a lista, e repita sem ele antes de anotar zero.
+
+Relatos, não repetidos por nós: há nascimentos do Sul dentro da coleção do Rio de Janeiro, então não
+filtre só por estado; criança pode estar sem sobrenome no índice (busque prenome, lugar e 2 ou 3 anos);
+contar os registros de cada período mostra onde o índice acaba.
+
 ### 1.2 Texto completo (OCR/IA) — `/search/full-text/results`
 
 Lê o texto *dentro* das imagens, incluindo acervos sem índice por nome. Excelente para "muros"
@@ -77,6 +95,15 @@ https://www.familysearch.org/search/full-text/results?q.text="FRASE EXATA"
   silenciosamente um índice. Cite o índice errado e a leitura manuscrita com a fonte.
 - Restrinja por coleção/grupo de imagens quando conhecido; se não houver resultado,
   varie grafias e termos. Ausência no OCR não equivale a varredura integral do livro.
+- **"(0)" não é zero enquanto a página carrega.** Em 31/12/2026, uma busca mostrou "Resultados da
+  pesquisa (0)" com blocos cinzentos e, segundos depois, 1.112 resultados. Na busca de registos, o zero
+  verdadeiro traz a frase **"Não foi encontrado nenhum resultado"** (na língua do site). Sem uma frase
+  assim, espere e leia de novo.
+- **Dentro de um filme:** `q.groupName=NÚMERO`, com os nove algarismos (testado com `004146316`).
+- **"Visualização de fatos"**, no alto da lista, mostra os nomes, lugares e anos lidos em cada página, sem
+  abrir uma por uma (testado).
+- **Antes de fechar a rodada, repita uma busca que já deu certo.** Relato: a mesma frase deu 7 resultados
+  às 14h05 e nenhum às 14h40. Se a repetida falhar, deixe os zeros daquele período **pendentes** e refaça.
 - **Teste de controle.** No mesmo filme e na mesma modalidade, busque um registro que você sabe que
   existe; nome comum ("Maria") é só sondagem. Controle zerado: busca inconclusiva. Índice e texto completo
   divergem: num filme, em 29/12/2026, "Maria" deu 0 no texto completo e 1.172 no índice. O aviso "Faça
@@ -208,6 +235,13 @@ Arquivo exportado não torna as relações da árvore automaticamente comprovada
 
 ## 6. Limitações e armadilhas
 
+- **Ritmo.** Relato: dez buscas a cada 2 ou 3 segundos bloquearam na 11ª (erro 429); com uns 10 segundos,
+  583 páginas passaram numa noite. É ponto de partida, não garantia. Veio 429? Pare e não recarregue: uma
+  tentativa depois de 30 minutos, outra depois de 1 hora, outra depois de 2; falhou, fica para o dia
+  seguinte. Vários agentes na mesma conta somam-se: o bloqueio de um vale para todos.
+- **O título do livro pode enganar.** Relatos: "1814 a 1835" só com as duas pontas (o meio estava noutro
+  item do filme); só a primeira imagem trancada; livro que abriu dias depois; botão da lista que abre outro
+  livro. Confira o título na imagem, liste os itens do filme e salte pelo meio antes de dizer "não está".
 - **Acesso variável.** Se houver exigência de login ou restrição de coleção, registre-a como
   limite de acesso, não como resultado negativo da pesquisa.
 - **API oficial e elegibilidade.** Antes de configurar uma integração, leia o portal
