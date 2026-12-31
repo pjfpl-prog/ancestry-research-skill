@@ -431,8 +431,9 @@ def test_quem_importa_a_funcao_tambem_pode_passar_so_o_ano(monkeypatch):
     monkeypatch.setattr(digitarq, "_get_json", fabricar_api(1, registo=registo))
     digitarq.search(None, "TERMO", de="1850-03-01", ate="1850")
     assert (registo[0]["dateInitial"], registo[0]["dateFinal"]) == ("1850-03-01", "1850-12-31")
-    with pytest.raises(digitarq.DigitarqError):
-        digitarq.search(None, "TERMO", de="185")
+    for mau in ("185", "", 0):
+        with pytest.raises(digitarq.DigitarqError):
+            digitarq.search(None, "TERMO", de=mau)
 
 
 def test_saida_normal_nao_diz_sem_resultados_quando_o_total_diz_outra_coisa(monkeypatch, capsys):
