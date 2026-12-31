@@ -244,7 +244,20 @@ grava em UTF-16; use `| Out-File arvore.json -Encoding utf8`, que grava em UTF-8
   batismo serve de limite: ninguém é batizado antes de nascer.
 - **Datas suspeitas:** o mesmo teste, quando a data é aproximada ou não reconhecida, quando
   o batismo não chega para concluir, quando não se sabe qual de dois `HUSB` é o pai, ou
-  quando a conta passa do limite por um ano só entre um calendário juliano e outro não.
+  quando a conta passa do limite por um ano só entre um calendário juliano e outro não. O
+  vínculo `challenged`, ou mais de um pai ou mãe para a mesma pessoa, ainda que em famílias
+  diferentes, nunca passa de suspeita.
+- **Filho depois da morte do pai ou da mãe** (`rule: parent_death`): nascido depois da morte da
+  mãe, ou mais de 310 dias depois da do pai. A conta usa o menor intervalo que as datas
+  permitem: `JAN 1900` pode ser dia 1 ou 31, e `BEF` não tem início. Se alguma leitura fecha,
+  não há achado. Só é **impossível** a partir de 366 dias e com nascimento antes de 1950; o resto é
+  suspeita. Só com batismo, avisa a partir de 366 dias da morte da mãe, ou de 676 da do pai, e só
+  como suspeita: batizar depois da morte da mãe é normal. Duas datas sem calendário declarado
+  contam como do mesmo; se uma vier de livro juliano, declare `@#DJULIAN@`, senão até 13 dias de
+  diferença podem ser falsos. `parent_death` e `days_after` vêm no `--json`.
+- **Mãe acima dos 55** (`mother_age`) e **irmãos da mesma mãe com 2 a 239 dias entre eles**
+  (`sibling_gap`): sempre suspeita. O segundo pode ser gêmeos registados em dias diferentes, data
+  trocada, a mesma pessoa em duas fichas ou duas famílias juntas.
 - **Adoção** (não é uma secção; é o que sai das contas de idade): o genitor adotivo, e só
   ele, por `PEDI`, pelo evento `ADOP` com `FAMC` ou por `_FREL`/`_MREL`.
 - **Mojibake:** registos cujo texto exibe o padrão `Ã`/`Â`, em minúsculas ou maiúsculas, +
