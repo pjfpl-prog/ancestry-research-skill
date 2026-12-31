@@ -267,7 +267,7 @@ genealogias de famílias específicas ou credenciais. Use sempre placeholders (`
   |---|---|---|
   | viniciusdsandrade | teste da Maria, filtro por coleção, erros do índice de óbito, "digo", leis do registro civil, busca no cartório (PRs 303 a 306, 317, 332, 333) | 02, 03, 04, 08 |
   | oprprfbio | GeneaPT, dispensas de Braga, inventários de Viana, pausa por site, listas japonesas (issues 552, 643, 644, 650 a 652) | 04, 08, 19, 20 |
-  | brunomartinsmv | antepassados indígenas (PR 27) | 21 |
+  | brunomartinsmv | antepassados indígenas; filho nascido depois da morte dos pais, no auditor (PR 27) | 07, 21 |
   | jaopanes | CISEI (PR 257) | 19 |
   | lchenri | imigrantes do Espírito Santo (issue 238) | 19 |
   | rodrigoleonessa, lucianolbasso-svg | Antenati (PR 62, issue 213) | 19 |
