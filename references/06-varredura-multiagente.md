@@ -347,6 +347,10 @@ O maestro já junta as páginas, marca homónimos e ranqueia. O coordenador rev�
    a mesma pessoa (batismo + casamento + óbito), parentes homónimos, ou ruído. Não
    funda registos só porque o nome bate.
 
+   O contrário também acontece: **o mesmo assento lido por dois agentes vira duas pessoas**. Antes de
+   criar pessoa nova, compare o livro, a imagem, o número do termo e a data com o que já existe. A mesma
+   imagem não basta, porque pode ter vários termos.
+
 2. **Marcar homónimos.** Aplique a disciplina de `00-metodologia.md` §6: dois assentos
    só são da **mesma** pessoa se coincidirem em **vários eixos independentes** — não basta
    o nome. Eixos: naturalidade (freguesia, não só país), filiação, datas compatíveis,
