@@ -450,7 +450,8 @@ def search(session, termo, obj_type="DOCUMENT", limit=30, sort="relevance",
         raise DigitarqError("--max tem de ser >= 1")
     try:
         # Aqui, e nao so no argparse: quem importa search() tambem pode passar "1850".
-        de, ate = de and _dia_da_busca(de), ate and _dia_da_busca(ate, fim=True)
+        de = None if de is None else _dia_da_busca(de)
+        ate = None if ate is None else _dia_da_busca(ate, fim=True)
     except ValueError as e:
         raise DigitarqError(str(e)) from None
     if de and ate and de > ate:
