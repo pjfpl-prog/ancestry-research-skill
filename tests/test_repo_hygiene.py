@@ -42,8 +42,10 @@ PADROES = [
     ("celular brasileiro", re.compile(
         # "Livro 129 1814-1831" e cota, nao telefone: o 9 solto pede separacao do DDD, e
         # dois anos seguidos nao contam.
-        r"(?<!\d)(?:\(\d{2}\)[ .-]?9[ .]?|\+55[ .-]?\d{2}[ .-]?9[ .]?|\d{2}9|\d{2}[ .-]9"
-        r"(?:[ .](?!1[5-9]\d\d-(?:1[5-9]|20)\d\d(?!\d)))?)\d{4}[ .-]\d{4}(?!\d)")),
+        r"(?:\+55[ .-]?)?\(\d{2}\)[ .-]?9[ .]?\d{4}[ .-]?\d{4}(?!\d)|"
+        r"\+55[ .-]?\d{2}[ .-]?9[ .]?\d{4}[ .-]?\d{4}(?!\d)|"
+        r"(?<!\d)(?:\d{2}9|\d{2}[ .-]9(?:[ .](?!1[5-9]\d\d-(?:1[5-9]|20)\d\d(?!\d)))?)"
+        r"\d{4}[ .-]\d{4}(?!\d)")),
     # Largura zero, troca do sentido da escrita, hifen opcional e as "tags" Unicode, que
     # escrevem ASCII sem nada aparecer. Em codigo, escreva-as como \uXXXX.
     ("letra invisivel", re.compile(
@@ -149,6 +151,8 @@ def _apanha(texto):
     ("21 9 8765-4321", "celular brasileiro"),
     ("(21) 9 1814-1831", "celular brasileiro"),
     ("+55 21 9 1814-1831", "celular brasileiro"),
+    ("+55(21) 9 1814-1831", "celular brasileiro"),
+    ("(21) 98765" + "4321", "celular brasileiro"),
     ("Procure o\u200b livro", "letra invisivel"),
     ("Procure o livro\U000e0041\U000e0042", "letra invisivel"),
     ("abc\u202edef", "letra invisivel"),
