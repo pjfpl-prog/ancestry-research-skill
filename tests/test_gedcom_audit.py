@@ -1058,7 +1058,7 @@ def test_birt_ilegivel_nao_esconde_o_batismo(tmp_path):
     assert [d["issue"] for d in rep["impossible_dates"]] == ["batismo depois do obito"]
     assert rep["walls"][0]["birth_date"] == "desconhecido"
     # aqui o resultado depende de a referencia passar para o batismo
-    rep = auditar(tmp_path, gedcom(pessoa("@I1@", "desconhecido", "1916", "1 CHR\n2 DATE 1800\n")))
+    rep = auditar(tmp_path, gedcom(pessoa("@I1@", "desconhecido", "1917", "1 CHR\n2 DATE 1800\n")))
     assert [d["birth_is_baptism"] for d in rep["impossible_dates"]] == [True]
 
 
@@ -1126,11 +1126,11 @@ def test_pedi_other_nao_volta_ao_teste_por_causa_do_frel(tmp_path, marcas):
     assert rep["impossible_dates"] == rep["birt_as_death"] == []
 
 
-@pytest.mark.parametrize("nasc_pai,onde,n", [("@#DJULIAN@ 31 DEC 1899", "suspicious_dates", 1),
+@pytest.mark.parametrize("nasc_pai,onde,n", [("@#DJULIAN@ 31 DEC 1899", "suspicious_dates", 0),
                                              ("@#DJULIAN@ 31 DEC 1898", "impossible_dates", 2)])
 def test_limite_de_idade_passado_por_um_ano_entre_calendarios(tmp_path, nasc_pai, onde, n):
-    """31 DEC 1899 juliano e 12 JAN 1900: 70 e 115 anos, e nao 71 e 116. Os 70 ja nao
-    levantam suspeita, porque a conta ve o dia; os 115 continuam a passar por um ano."""
+    """31 DEC 1899 juliano e 12 JAN 1900: 70 e 115 anos, e nao 71 e 116. A conta ve
+    o dia nos dois calendarios, e por isso o que passa do limite e impossivel."""
     rep = auditar(tmp_path, gedcom(
         pessoa("@I1@", nasc_pai, "20 JAN 2015", "1 FAMS @F1@\n"),
         pessoa("@I2@", "20 JAN 1970", extra="1 FAMC @F1@\n"), FAMILIA % ""))
@@ -1139,7 +1139,7 @@ def test_limite_de_idade_passado_por_um_ano_entre_calendarios(tmp_path, nasc_pai
 
 
 def test_birt_aproximado_nao_esconde_o_que_o_batismo_prova(tmp_path):
-    rep = auditar(tmp_path, gedcom(pessoa("@I1@", "BEF 1806", "1916", "1 CHR\n2 DATE 1800\n")))
+    rep = auditar(tmp_path, gedcom(pessoa("@I1@", "BEF 1806", "1917", "1 CHR\n2 DATE 1800\n")))
     assert [d["birth"] for d in rep["impossible_dates"]] == ["1800"]
     assert rep["suspicious_dates"] == []
 
@@ -1570,11 +1570,11 @@ def test_anos_completos_contra_o_calendario_do_python():
 
 
 def test_vinculo_contestado_nao_cala_o_que_o_batismo_prova(tmp_path):
-    """O BIRT aproximado fecha com a mae; o batismo, 44 anos antes dela, nao. Contestado o
+    """BEF 1922 fecha com a mae; o batismo, 44 anos antes dela, nao. Contestado o
     vinculo, o achado sumia em vez de descer a suspeita."""
     for famc, esperado in (("", "impossible_dates"), ("2 STAT challenged\n", "suspicious_dates")):
         rep = auditar(tmp_path, _familia(
-            filhos=[[("BIRT", "ABT 1922"), ("BAPM", "JUN 1855")]], mae=[("BIRT", "1899")],
+            filhos=[[("BIRT", "BEF 1922"), ("BAPM", "JUN 1855")]], mae=[("BIRT", "1899")],
             famc=famc))
         assert ["@M@" in i["issue"] for i in rep[esperado]] == [True]
 
@@ -1652,51 +1652,119 @@ def test_anos_completos_no_juliano():
             assert ga._anos_completos(de, n(ano + 60, mes, dia, "JULIAN") - 1, "JULIAN") == 59
 
 
+# Terceira revisao: fronteiras de calendario, e batismo que contradiz o nascimento.
+@pytest.mark.parametrize("pai,filho,anos", [
+    ("@#DJULIAN@ 31 DEC 1898", "@#DGREGORIAN@ 1 JAN 1970", None),       # 72 na conta, 70
+    ("1 JAN 1801", "@#DGREGORIAN@ 13 JAN 1872", 71),                    # 12 dias, e nao 13
+    ("1 JAN 1801", "@#DGREGORIAN@ 12 JAN 1872", None),
+])
+def test_idade_do_pai_entre_calendarios(tmp_path, pai, filho, anos):
+    rep = auditar(tmp_path, _familia(filhos=[[("BIRT", filho)]], pai=[("BIRT", pai)]))
+    assert ["teria %s anos" % anos in i["issue"] for i in rep["impossible_dates"]] == (
+        [True] if anos else [])
+    assert rep["suspicious_dates"] == []
+
+
+@pytest.mark.parametrize("regra,mae,nasc", [
+    ("parent_death", ("DEAT", "BET @#DGREGORIAN@ JAN 1901 AND 25 JAN 1901"),
+     "@#DGREGORIAN@ 1 FEB 1901"),
+    ("mother_age", ("BIRT", "BET @#DGREGORIAN@ JAN 1850 AND 25 JAN 1850"),
+     "@#DGREGORIAN@ 1 FEB 1906"),
+])
+def test_bet_com_uma_ponta_sem_calendario(tmp_path, regra, mae, nasc):
+    assert _nivel(tmp_path, regra, filhos=[[("BIRT", nasc)]], mae=[mae]) is None
+
+
+def test_irmaos_com_240_dias_no_juliano_nao_sao_acusados(tmp_path):
+    assert _nivel(tmp_path, "sibling_gap",
+                  filhos=[[("BIRT", "1 JAN 1900")], [("BIRT", "28 AUG 1900")]]) is None
+
+
+@pytest.mark.parametrize("nasc,morte,n", [
+    ("31 DEC 1800", "1 JAN 1916", 0), ("31 DEC 1800", "31 DEC 1916", 1), ("1800", "1916", 0)])
+def test_quem_morreu_com_115_anos_nao_e_acusado(tmp_path, nasc, morte, n):
+    for tag in ("BIRT", "CHR"):
+        rep = auditar(tmp_path, _familia(filhos=[[(tag, nasc), ("DEAT", morte)]]))
+        assert len(rep["impossible_dates"] + rep["suspicious_dates"]) == n
+
+
+def test_batismo_anterior_ao_nascimento_nao_prova_idade(tmp_path):
+    rep = auditar(tmp_path, _familia(filhos=[[("BIRT", "1860")]],
+                                     mae=[("BIRT", "BET 1819 AND 1821"), ("CHR", "1780")]))
+    assert rep["impossible_dates"] == []
+    (item,) = rep["suspicious_dates"]
+    assert "batismo e anterior ao nascimento" in item["issue"]
+
+
+def test_empate_entre_dois_obitos_nao_depende_da_ordem(tmp_path):
+    obitos = [("DEAT", "5 JAN 1900"), ("DEAT", "ABT 1 JAN 1895")]
+    for mae in (obitos, obitos[::-1]):
+        assert _nivel(tmp_path, filhos=[[("BIRT", "6 JAN 1901")]], mae=mae) == "suspeita"
+
+
+def test_corte_de_1950_conta_com_os_dois_calendarios(tmp_path):
+    assert _nivel(tmp_path, filhos=[[("BIRT", "31 DEC 1949")]],
+                  pai=[("DEAT", "@#DGREGORIAN@ 1 JAN 1948")]) == "suspeita"
+
+
 def test_familia_coerente_escrita_de_qualquer_jeito_fica_limpa(tmp_path):
-    """Pais entre 15 e 50 anos, irmaos com 300 dias ou mais: nenhuma das regras novas pode
-    apontar nada, com datas em dia, mes, ano, numeros trocaveis, BEF, AFT, BET e dois
-    calendarios declarados."""
+    """Familias possiveis, muitas no limite de cada regra: nada pode ser apontado, com
+    datas em dia, mes, ano, numeros trocaveis, BEF, AFT, BET, ABT e os dois calendarios. As
+    datas sem calendario sao todas do mesmo, um ou outro, em cada familia."""
     import random
     from datetime import date, timedelta
     rng = random.Random(31121)
     meses = "JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split()
 
-    def rotulo(d):
-        if rng.random() < 0.3:
+    def anos_depois(d, anos, dias):
+        return date(d.year + anos, d.month, min(d.day, 28)) + timedelta(days=dias)
+
+    def rotulo(d, solto):
+        declara = rng.random() < 0.5
+        juliano = rng.random() < 0.5 if declara else solto == "JULIAN"
+        if juliano:
             n = d.toordinal() + 1721425
-            cal = "@#DJULIAN@ "
+            cal = "@#DJULIAN@ " if declara else ""
             ano, mes, dia = next((a, m, x) for a in (d.year, d.year - 1) for m in range(1, 13)
                                  for x in range(1, 32) if ga._dia_existe(x, m, a, "JULIAN")
                                  and ga._numero_do_dia(a, m, x, "JULIAN") == n)
         else:
-            ano, mes, dia, cal = d.year, d.month, d.day, rng.choice(["", "", "@#DGREGORIAN@ "])
+            ano, mes, dia, cal = d.year, d.month, d.day, "@#DGREGORIAN@ " if declara else ""
         formas = ["%d %s %d" % (dia, meses[mes - 1], ano), "%s %d" % (meses[mes - 1], ano),
                   "%d" % ano]
         if not cal:
             formas += ["%02d/%02d/%d" % (dia, mes, ano), "%d-%02d-%02d" % (ano, mes, dia)]
         return cal + rng.choice(formas)
 
-    def escrita(d):
-        k, folga = rng.random(), timedelta(days=rng.randint(400, 3000))
-        if k < 0.7:
-            return rotulo(d)
-        if k < 0.8:
-            return "BEF " + rotulo(d + folga)
-        if k < 0.9:
-            return "AFT " + rotulo(d - folga)
-        return "BET %s AND %s" % (rotulo(d - folga), rotulo(d + folga))
+    for _ in range(400):
+        solto = rng.choice(["GREGORIAN", "JULIAN"])
 
-    for _ in range(250):
-        mae = date(rng.randint(1600, 1880), 1, 1) + timedelta(days=rng.randint(0, 364))
-        partos = [mae + timedelta(days=rng.randint(15 * 366, 30 * 365))]
-        while len(partos) < 4:
-            partos.append(partos[-1] + timedelta(days=rng.randint(300, 2000)))
-        pai = mae - timedelta(days=rng.randint(0, 3000))
+        def escrita(d, solto=solto):
+            k, antes, depois = rng.random(), *(timedelta(days=rng.choice([1, 9, 40, 900]))
+                                               for _ in range(2))
+            if k < 0.7:
+                return rotulo(d, solto)
+            if k < 0.77:
+                return "TO " + rotulo(d + depois, solto)
+            if k < 0.84:
+                return "FROM " + rotulo(d - antes, solto)
+            if k < 0.9:
+                return "ABT " + rotulo(d, solto)
+            return "BET %s AND %s" % (rotulo(d - antes, solto), rotulo(d + depois, solto))
+
+        mae = date(rng.randint(1600, 1800), rng.randint(1, 12), rng.randint(1, 28))
+        # o mais novo nasce ate a vespera dos 56 da mae
+        partos = [anos_depois(mae, 56, -rng.choice([15, 16, 40, 5000, 9000]))]
+        while len(partos) < 3:
+            partos.append(partos[-1] - timedelta(days=rng.choice([242, 243, 260, 700])))
+        # e o pai morre ate 310 dias antes, com 70 anos quando muito
+        pai = anos_depois(partos[0], -71, rng.choice([15, 16, 40, 5000]))
         rep = auditar(tmp_path, _familia(
             filhos=[[("BIRT", escrita(p))] for p in partos],
             mae=[("BIRT", escrita(mae)), ("CHR", escrita(mae + timedelta(days=20))),
-                 ("DEAT", escrita(partos[-1] + timedelta(days=rng.choice([0, 1, 5000]))))],
+                 ("DEAT", escrita(rng.choice([partos[0] + timedelta(days=rng.choice([0, 1])),
+                                              anos_depois(mae, 116, -15)])))],
             pai=[("BIRT", escrita(pai)),
-                 ("DEAT", escrita(partos[-1] - timedelta(days=rng.choice([270, 0, -400]))))]))
-        for regra in ("parent_death", "mother_age", "sibling_gap"):
-            assert not _achados(rep, regra), _achados(rep, regra)
+                 ("DEAT", escrita(partos[0] - timedelta(days=rng.choice([310, 270, 0]))))]))
+        duvidas = [i for i in rep["suspicious_dates"] if "aproximada" not in i["issue"]]
+        assert rep["impossible_dates"] == duvidas == [], (rep["impossible_dates"], duvidas)
