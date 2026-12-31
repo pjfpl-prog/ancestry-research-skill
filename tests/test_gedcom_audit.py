@@ -1775,6 +1775,23 @@ def test_ordem_dentro_do_mesmo_ano(tmp_path, nasc, morte, n):
     assert (len(rep["impossible_dates"]), rep["suspicious_dates"]) == (n, [])
 
 
+def test_uma_data_aproximada_entre_varias_tira_a_certeza_em_qualquer_ordem(tmp_path):
+    for passo in (1, -1):
+        assert _nivel(tmp_path, filhos=[[("BIRT", "1890")]],
+                      mae=[("DEAT", "1886"), ("DEAT", "ABT 1880")][::passo]) == "suspeita"
+        rep = auditar(tmp_path, _familia(filhos=[[("BIRT", "1902")]], pai=[
+            *[("BIRT", "1830"), ("BIRT", "ABT 1830")][::passo], ("CHR", "1830")]))
+        assert (len(rep["impossible_dates"]), rep["suspicious_dates"]) == (1, [])
+
+
+@pytest.mark.parametrize("pai,filho,n", [
+    ("31 DEC 1880", "1 JAN 1891", 1), ("31 DEC 1880", "31 DEC 1891", 0), ("1880", "1891", 0)])
+def test_pai_de_10_anos_na_vespera_dos_11(tmp_path, pai, filho, n):
+    rep = auditar(tmp_path, _familia(filhos=[[("BIRT", filho)]], pai=[("BIRT", pai)]))
+    assert ["10 ano" in i["issue"] for i in rep["impossible_dates"]] == [True] * n
+    assert rep["suspicious_dates"] == []
+
+
 def test_familia_coerente_escrita_de_qualquer_jeito_fica_limpa(tmp_path):
     """Familias possiveis, muitas no limite de cada regra: nada pode ser apontado, com
     datas em dia, mes, ano, numeros trocaveis, BEF, AFT, BET, ABT e os dois calendarios. As

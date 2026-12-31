@@ -1438,8 +1438,8 @@ def audit(indis: dict, fams: dict, encoding: str, duplicados: list,
         todos = pares_possiveis(ultimo_nascimento(ind), todas_depois)
         if not todos or min(p[1] for p in todos) <= teto:
             return anos, ALTERNATIVA
-        firmes = _todas_exatas(todas_depois) and _todas_exatas(
-            leituras_do_evento(ind, *(("CHR", "BAPM") if bat else ("BIRT",))))
+        # So as datas que sustentam a conta: o batismo exato dispensa o "ABT" do nascimento.
+        firmes = _todas_exatas(todas_depois) and _todas_exatas([a for _, _, a, _ in todos])
         return anos, "" if firmes else APROX
 
     def depois_da_morte(ind, data, *tags):
@@ -1534,10 +1534,12 @@ def audit(indis: dict, fams: dict, encoding: str, duplicados: list,
         outra = ""
         if gap > MAX_PARENT_AGE:
             gap, outra = idade_acima(MAX_PARENT_AGE, pai, pn, pbat, cn, nasc_filho)
-        elif gap < MIN_PARENT_AGE and exatas:
+        elif gap <= MIN_PARENT_AGE and exatas:
             maximo = mais_anos(_lidas(pn), _lidas(cn))
             if maximo is not None and maximo >= MIN_PARENT_AGE:
                 return None
+            if gap == MIN_PARENT_AGE and maximo is not None:
+                gap = maximo            # de 31 DEC 1880 a 1 JAN 1891 sao 10, e nao 11
             nasc_pai = leituras_do_evento(pai, *(("CHR", "BAPM") if pbat else ("BIRT",)))
             maximo = mais_anos(nasc_pai, nasc_filho)
             outra = (ALTERNATIVA if maximo is None or maximo >= MIN_PARENT_AGE
@@ -1633,7 +1635,8 @@ def audit(indis: dict, fams: dict, encoding: str, duplicados: list,
             item["birth_is_baptism"] = True
         limiar = _numero_do_dia(ANO_REPRODUCAO_ASSISTIDA, 1, 1, "GREGORIAN")
         moderno = any(f.fim is None or f.fim >= limiar for f, _ in nasc)
-        return item, ((APROX if morte.aprox or parto.aprox else "") or vinculo
+        return item, ((APROX if any(a[0].aprox or d[0].aprox for _, _, a, d in pares)
+                       else "") or vinculo
                       or (BATISMO if bat else "")
                       or ("confira as duas datas e o vinculo"
                           if dias < MIN_DIAS_IMPOSSIVEL or moderno else ""))
