@@ -1077,33 +1077,50 @@ def leituras_do_evento(ind: "Indi", *tags: str) -> list:
     return [(f, e) for ls, e in lidas for f in ls]
 
 
-def pares_possiveis(antes: list, depois: list) -> list:
-    """[(dias, anos completos, (Faixa, Evento), (Faixa, Evento))] do fim de `antes` ao inicio
-    de `depois`, em cada combinacao de leituras; [] se alguma nao tem limite. Duas datas sem
-    calendario declarado contam como do MESMO: duvidar tambem disso calaria os achados ate
-    13 dias em quase toda a arvore."""
-    pares = []
+def _combinacoes(antes: list, depois: list, lado_a: str, lado_d: str):
+    """Os pares de leituras que podem valer juntos. Duas datas sem calendario declarado contam
+    como do MESMO: duvidar tambem disso calaria os achados ate 13 dias em quase toda a arvore.
+    `lado` e "" para o inicio da faixa e "_fim" para o fim."""
     for a in antes:
         for d in depois:
-            fa, fd = a[0], d[0]
-            if fa.solto_fim and fd.solto and fa.cal_fim != fd.cal:
-                continue
-            if fa.fim is None or fd.inicio is None:
-                return []
-            # Entre calendarios diferentes o aniversario cai em dois dias: vale o mais tarde.
-            anos = min(_anos_completos(fa.fim, fd.inicio, c) for c in {fa.cal_fim, fd.cal})
-            pares.append((fd.inicio - fa.fim, anos, a, d))
+            if not (getattr(a[0], "solto" + lado_a) and getattr(d[0], "solto" + lado_d)
+                    and getattr(a[0], "cal" + lado_a) != getattr(d[0], "cal" + lado_d)):
+                yield a, d
+
+
+def pares_possiveis(antes: list, depois: list) -> list:
+    """[(dias, anos completos, (Faixa, Evento), (Faixa, Evento))]: o MENOS que pode separar
+    os dois eventos em cada combinacao de leituras; [] se alguma nao tem limite."""
+    pares = []
+    for a, d in _combinacoes(antes, depois, "_fim", ""):
+        fa, fd = a[0], d[0]
+        if fa.fim is None or fd.inicio is None:
+            return []
+        # Entre calendarios diferentes o aniversario cai em dois dias: vale o mais tarde.
+        anos = min(_anos_completos(fa.fim, fd.inicio, c) for c in {fa.cal, fa.cal_fim, fd.cal})
+        pares.append((fd.inicio - fa.fim, anos, a, d))
     return pares
 
 
-def anos_de_certeza(antes: str, depois: str, anos: int) -> int:
-    """`anos` e a diferenca entre os anos escritos. Entre duas datas exatas, o que elas
-    provam: de 31 DEC 1830 a 1 JAN 1901 sao 71 na conta e 70 na vida."""
-    if date_is_approximate(antes) or date_is_approximate(depois):
-        return anos
-    pares = pares_possiveis([(f, None) for f in leituras_da_data(antes)],
-                            [(f, None) for f in leituras_da_data(depois)])
-    return min((p[1] for p in pares), default=anos)
+def mais_anos(antes: list, depois: list) -> Optional[int]:
+    """O MAIS que pode separar os dois, em anos completos; None se nao ha limite."""
+    anos = []
+    for (fa, _), (fd, _) in _combinacoes(antes, depois, "", "_fim"):
+        if fa.inicio is None or fd.fim is None:
+            return None
+        anos += [_anos_completos(fa.inicio, fd.fim, c) for c in {fa.cal, fd.cal_fim}]
+    return max(anos, default=None)
+
+
+def cabe_na_ordem(antes: list, depois: list) -> bool:
+    """Alguma leitura deixa `antes` acontecer no mesmo dia que `depois` ou primeiro?"""
+    return not antes or not depois or any(
+        a[0].inicio is None or d[0].fim is None or a[0].inicio <= d[0].fim
+        for a, d in _combinacoes(antes, depois, "", "_fim"))
+
+
+def _lidas(valor: str) -> list:
+    return [(f, None) for f in leituras_da_data(valor)]
 
 
 def _dia_certo(valor: str) -> bool:
@@ -1113,28 +1130,25 @@ def _dia_certo(valor: str) -> bool:
 
 def batismo_contradiz(ind: "Indi") -> bool:
     """Batizado antes do primeiro dia em que o BIRT o deixa nascer."""
-    nasc, bat = leituras_da_data(ind.birt_date), leituras_da_data(ind.bapt_date)
-    return bool(nasc and bat) and all(
-        n.inicio is not None and b.fim is not None and b.fim < n.inicio
-        for n in nasc for b in bat if not (n.solto and b.solto_fim and n.cal != b.cal_fim))
+    return not cabe_na_ordem(_lidas(ind.birt_date), _lidas(ind.bapt_date))
 
 
-def ultimo_nascimento(ind: "Indi") -> list:
-    """O mais tarde que a pessoa pode ter nascido. O batismo aperta um BIRT aberto, mas so
-    se os dois couberem: batizado antes de nascer e erro de uma das datas, nao prova."""
-    nasc, bat = leituras_do_evento(ind, "BIRT"), leituras_do_evento(ind, "CHR", "BAPM")
-    if not nasc:
-        return bat
-    if not bat:
-        return nasc
-
-    def cabe(n, b):
-        return not (n.solto and b.solto_fim and n.cal != b.cal_fim)
-
-    def aperta(n, b):
-        return (b.fim is not None and (n.fim is None or b.fim < n.fim)
-                and (n.inicio is None or n.inicio <= b.fim))
-    return [b if aperta(n[0], b[0]) else n for n in nasc for b in bat if cabe(n[0], b[0])]
+def ultimo_nascimento(ind: "Indi", nasc: Optional[list] = None) -> list:
+    """O mais tarde que a pessoa pode ter nascido. O batismo aperta um BIRT aberto, de um ano
+    ou de um mes, mas so se os dois couberem: batizado antes de nascer e erro de uma das
+    datas, nao prova. O calendario do BIRT fica, porque e nele que se fazem anos."""
+    nasc = leituras_do_evento(ind, "BIRT") if nasc is None else nasc
+    bat = leituras_do_evento(ind, "CHR", "BAPM")
+    if not nasc or not bat:
+        return nasc or bat
+    juntos = []
+    for (n, en), (b, eb) in _combinacoes(nasc, bat, "", "_fim"):
+        if (b.fim is not None and (n.fim is None or b.fim < n.fim)
+                and (n.inicio is None or n.inicio <= b.fim)):
+            juntos.append((n._replace(fim=b.fim, cal_fim=b.cal_fim, solto_fim=b.solto_fim), eb))
+        else:
+            juntos.append((n, en))
+    return juntos
 
 
 def clean_name(name: str) -> str:
@@ -1363,6 +1377,7 @@ def audit(indis: dict, fams: dict, encoding: str, duplicados: list,
     BATISMO = "data de batismo no lugar da de nascimento"
     REPETIDO = "o ficheiro da mais de um pai ou mais de uma mae a esta pessoa"
     CONTRADICAO = "o batismo e anterior ao nascimento declarado da mesma pessoa"
+    ALTERNATIVA = "outra data do mesmo evento, no ficheiro, desfaz a conta"
     CONTESTADO = "vinculo contestado (STAT challenged)"
     CALENDARIO = "calendarios diferentes, e a conta passa do limite por um ano so"
 
@@ -1387,8 +1402,40 @@ def audit(indis: dict, fams: dict, encoding: str, duplicados: list,
         A duvida do vinculo so se junta depois da escolha: antes, tirava a prova ao
         batismo e o achado desaparecia em vez de descer a suspeita."""
         firme = next((a for a in achados if a and not a[1]), None)
-        contradito = next((a for a in achados if a and a[1] == CONTRADICAO), None)
+        contradito = next((a for a in achados if a and a[1] in (CONTRADICAO, ALTERNATIVA)),
+                          None)
         return firme or (achados[0] if achados else None) or contradito
+
+    def idade_acima(teto, ind, nasc, bat, depois, todas_depois):
+        """(anos, ressalva) de `ind` quando se deu o outro evento. A diferenca entre os anos
+        escritos nao basta: de 31 DEC 1830 a 1 JAN 1901 da 71, e sao 70. Com duas datas exatas
+        vale o que elas provam; e, se o ficheiro tem outra data para o mesmo evento, ela
+        tambem tem de passar do teto."""
+        anos = parse_year(depois) - parse_year(nasc)
+        if anos <= teto:
+            return anos, ""
+        if date_is_approximate(nasc) or date_is_approximate(depois):
+            return anos, APROX
+        pares = pares_possiveis(_lidas(nasc) if bat else ultimo_nascimento(ind, _lidas(nasc)),
+                                _lidas(depois))
+        certos = min((p[1] for p in pares), default=anos)
+        if certos <= teto:
+            return certos, ""
+        if (_dia_certo(nasc) and _dia_certo(depois)) or calendarios_diferentes(nasc, depois):
+            anos = certos
+        if bat and batismo_contradiz(ind):
+            return anos, CONTRADICAO
+        todos = pares_possiveis(ultimo_nascimento(ind), todas_depois)
+        return anos, ("" if todos and min(p[1] for p in todos) > teto else ALTERNATIVA)
+
+    def depois_da_morte(ind, data, *tags):
+        """(ha achado, ressalva), quando os anos escritos ja estao trocados."""
+        if date_is_approximate(data) or date_is_approximate(ind.deat_date):
+            return True, APROX
+        if cabe_na_ordem(_lidas(data), _lidas(ind.deat_date)):
+            return False, ""
+        return True, ALTERNATIVA if cabe_na_ordem(
+            leituras_do_evento(ind, *tags), leituras_do_evento(ind, "DEAT")) else ""
 
     # --- datas impossiveis do proprio individuo ---
     # O batismo e um teto do nascimento, e as conclusoes com ele continuam firmes:
@@ -1400,19 +1447,24 @@ def audit(indis: dict, fams: dict, encoding: str, duplicados: list,
             continue
         base = {"id": xref, "name": clean_name(ind.name)}
         by, ty = parse_year(ind.birt_date), parse_year(ind.bapt_date)
-        if by is not None and by > dy:
+        mortes = leituras_do_evento(ind, "DEAT")
+        achou, ressalva = (depois_da_morte(ind, ind.birt_date, "BIRT") if by and by > dy
+                           else (False, ""))
+        if achou:
             registar_data(report["impossible_dates"], dict(
                 base, birth=ind.birt_date, death=ind.deat_date,
                 issue="nascimento depois do obito", line=ind.birt_lineno or ind.lineno),
-                ressalva_de(ind.birt_date, ind.deat_date, by - dy))
-        if ty is not None and ty > dy:
+                ressalva)
+        achou, ressalva = (depois_da_morte(ind, ind.bapt_date, "CHR", "BAPM") if ty and ty > dy
+                           else (False, ""))
+        if achou:
             registar_data(report["impossible_dates"], dict(
                 base, birth=ind.bapt_date, death=ind.deat_date, birth_is_baptism=True,
                 issue="batismo depois do obito", line=ind.bapt_lineno or ind.lineno),
-                ressalva_de(ind.bapt_date, ind.deat_date, ty - dy))
+                ressalva)
         achados = []
         for nasc, bat in referencias_nascimento(ind):
-            idade = anos_de_certeza(nasc, ind.deat_date, dy - parse_year(nasc))
+            idade, ressalva = idade_acima(MAX_PLAUSIBLE_AGE, ind, nasc, bat, ind.deat_date, mortes)
             if idade <= MAX_PLAUSIBLE_AGE:
                 achados.append(None)
                 continue
@@ -1424,8 +1476,7 @@ def audit(indis: dict, fams: dict, encoding: str, duplicados: list,
                                  "contados do batismo)" % idade)
             else:
                 item["issue"] = "idade ao morrer implausivel (%d anos)" % idade
-            achados.append((item, ressalva_de(nasc, ind.deat_date, 0)
-                            or (CONTRADICAO if bat and batismo_contradiz(ind) else "")))
+            achados.append((item, ressalva))
         achado = mais_conclusivo(achados)
         if achado:
             registar_data(report["impossible_dates"], *achado)
@@ -1462,12 +1513,18 @@ def audit(indis: dict, fams: dict, encoding: str, duplicados: list,
     def conferir_idade(child, cn, cbat, pai, pn, pbat):
         """(item, ressalva), ou None se a idade for plausivel."""
         gap = parse_year(cn) - parse_year(pn)
+        exatas = not date_is_approximate(cn) and not date_is_approximate(pn)
+        nasc_filho = leituras_do_evento(child, *(("CHR", "BAPM") if cbat else ("BIRT",)))
+        outra = ""
         if gap > MAX_PARENT_AGE:
-            certos = anos_de_certeza(pn, cn, gap)
-            if certos <= MAX_PARENT_AGE:
+            gap, outra = idade_acima(MAX_PARENT_AGE, pai, pn, pbat, cn, nasc_filho)
+        elif gap < MIN_PARENT_AGE and exatas:
+            maximo = mais_anos(_lidas(pn), _lidas(cn))
+            if maximo is not None and maximo >= MIN_PARENT_AGE:
                 return None
-            if _dia_certo(pn) and _dia_certo(cn):
-                gap = certos
+            maximo = mais_anos(leituras_do_evento(pai, *(("CHR", "BAPM") if pbat else ("BIRT",))),
+                               nasc_filho)
+            outra = ALTERNATIVA if maximo is None or maximo >= MIN_PARENT_AGE else ""
         item = {"id": child.xref, "name": clean_name(child.name),
                 "birth": cn, "parent_birth": pn,
                 "line": (child.bapt_lineno if cbat else child.birt_lineno) or child.lineno}
@@ -1483,19 +1540,19 @@ def audit(indis: dict, fams: dict, encoding: str, duplicados: list,
                              "(minimo plausivel: %d)"
                              % ("no maximo " if cbat and not pbat else "",
                                 gap, pai.xref, MIN_PARENT_AGE))
-            excesso, frouxo = MIN_PARENT_AGE - gap, pbat
+            frouxo = pbat
         elif gap > MAX_PARENT_AGE:
             # Aqui e ao contrario: o batismo tardio do FILHO e que afrouxa.
             item["issue"] = ("pai/mae %s teria %s%d anos ao nascer este filho "
                              "(maximo plausivel: %d)"
                              % (pai.xref, "pelo menos " if pbat and not cbat else "",
                                 gap, MAX_PARENT_AGE))
-            excesso, frouxo = 0, cbat         # `certos` ja contou os dois calendarios
+            frouxo = cbat
         else:
             return None
-        return item, (ressalva_de(cn, pn, excesso) or (BATISMO if frouxo else "") or (
+        return item, ((APROX if not exatas else "") or (BATISMO if frouxo else "") or (
             CONTRADICAO if cbat and batismo_contradiz(child) or pbat and batismo_contradiz(pai)
-            else ""))
+            else "") or outra)
 
     def conferir_idade_da_mae(child, mae):
         """(item, ressalva) se ela tinha de certeza mais de 55 anos."""
@@ -1610,7 +1667,7 @@ def audit(indis: dict, fams: dict, encoding: str, duplicados: list,
     for filho in links:
         # Um BIRT aproximado nao serve, mas o batismo exato dele serve.
         exatas = [(parse_year(d), bat, d) for d, bat in referencias_nascimento(indis[filho])
-                  if not date_is_approximate(d)]
+                  if not date_is_approximate(d) and not (bat and batismo_contradiz(indis[filho]))]
         if not exatas:
             continue
         mais_cedo = min(exatas)
@@ -1635,8 +1692,8 @@ def audit(indis: dict, fams: dict, encoding: str, duplicados: list,
             razoes.append("BIRT (%d) posterior ao filho mais velho (%d%s); a data parece ser "
                           "de obito" % (by, ecy, ", batismo" if ecy_batismo else ""))
         dy = parse_year(ind.deat_date)
-        if dy is not None and by > dy and not ressalva_de(
-                ind.birt_date, ind.deat_date, by - dy):
+        if dy is not None and by > dy and not date_is_approximate(
+                ind.deat_date) and not cabe_na_ordem(_lidas(ind.birt_date), _lidas(ind.deat_date)):
             razoes.append("BIRT (%d) > DEAT (%d); campos possivelmente trocados" % (by, dy))
         if razoes:
             report["birt_as_death"].append({
