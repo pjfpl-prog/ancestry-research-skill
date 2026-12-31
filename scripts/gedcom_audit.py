@@ -1439,7 +1439,13 @@ def audit(indis: dict, fams: dict, encoding: str, duplicados: list,
         if not todos or min(p[1] for p in todos) <= teto:
             return anos, ALTERNATIVA
         # So as datas que sustentam a conta: o batismo exato dispensa o "ABT" do nascimento.
-        firmes = _todas_exatas(todas_depois) and _todas_exatas([a for _, _, a, _ in todos])
+        # Se so o batismo ja passa do teto, nem interessa o que os BIRT dizem.
+        batismos = leituras_do_evento(ind, "CHR", "BAPM")
+        so_batismo = pares_possiveis(batismos, todas_depois)
+        firmes = _todas_exatas(todas_depois) and (
+            _todas_exatas([a for _, _, a, _ in todos])
+            or bool(so_batismo) and _todas_exatas(batismos)
+            and min(p[1] for p in so_batismo) > teto)
         return anos, "" if firmes else APROX
 
     def depois_da_morte(ind, data, *tags):
