@@ -132,6 +132,40 @@ https://www.familysearch.org/search/catalog/results?q.placeName=LUGAR
 - Copie jurisdição histórica, livro, filme/DGS/grupo de imagens, item e referência do catálogo.
   Se faltar um ano numa entrada, registre essa lacuna sem concluir ausência no município.
 
+### 1.4 Sugestões da árvore e colaboração documental
+
+Além das três buscas, a seção **Sugestões** da página inicial, depois de entrar na
+conta, mostra registros históricos sugeridos a pessoas da árvore. Em cada perfil,
+**Assistência à pesquisa** também mostra pistas e possíveis lacunas. Use essas duas áreas
+como fila de pesquisa, não como provas de identidade nem comandos para aceitar relações.
+
+- Registre em um diário privado a correspondência entre o ID local e o ID colaborativo,
+  fonte, estado (confirmado, candidato, excluído), divergências e próxima busca. Percorra
+  também pais, irmãos e cônjuges: uma fonte anexada ao pai pode ser o casamento do filho,
+  e pode revelar uma nova geração. Não importe a árvore em massa.
+- Abra o registro sugerido, compare seu ARK de imagem, filme, termo, fólio e texto com
+  fontes já preservadas. Índices distintos e certidões derivadas do mesmo ato não são
+  provas independentes. Se houver erro no índice, identifique o campo e a leitura literal;
+  confirme na imagem, não pelo valor de outra árvore.
+- Com autorização para colaborar, abra o **Anexador de fontes** e compare uma pessoa de
+  cada vez com o perfil existente: papel no ato, nome, pais/cônjuge, lugar e cronologia.
+  Para os demais mencionados, procure o perfil correto pelo ID e não crie duplicatas.
+  Escreva o motivo da anexação com o ato, localização e ressalvas. Revise os marcadores
+  sugeridos: desmarque o campo contrariando o original, em vez de copiar um nome ou
+  local incorreto. Não acrescente um segundo evento de casamento já existente. Confirme
+  a mensagem de sucesso e a indicação de fonte anexada; registre a alteração no diário.
+- Ao corrigir indexação, altere apenas o campo cuja leitura literal está demonstrada,
+  sem trocar o texto por uma normalização conjectural; verifique o resultado e preserve
+  divergências. Não confunda profissão/residência/naturalidade com o lugar do ato.
+  Anexar um casamento que declara nascimento não substitui o assento natal próprio.
+- A árvore é colaborativa. Anexe fontes e edite relações apenas dentro da autorização,
+  após verificar a identidade e a filiação, e somente de falecidos. Não exponha dados
+  privados de vivos ou de terceiros; não mescle, desconecte nem remova perfis e fontes
+  alheios sem revisão específica. Se a pessoa ou o fato for incerto, conserve a pista
+  no acervo privado. Não tente superar restrições de acesso ou sessão.
+
+Fluxo observado em 31/12/2026; os nomes de botões podem variar com idioma e versão.
+
 ---
 
 ## 2. Ler um registo ARK
