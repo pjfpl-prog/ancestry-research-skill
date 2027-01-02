@@ -247,12 +247,27 @@ O caminho fiável:
    ```bash
    curl -s 'https://digitarq.arquivos.pt/api/docs/search?query=PT%2FTT%2FPRQ%2F<cod-paroquia>&objType=DOCUMENT'
    ```
-2. Filtre por **série** (`002` casamento, `001` baptismo, `003` óbito, `004` mistos) e por
-   **intervalo de datas** (`dateInitial`/`dateFinal`) para achar o livro que cobre o ano-alvo.
+2. Escolha a **série** (`002` casamento, `001` baptismo, `003` óbito, `004` mistos) e leia as
+   datas de cada livro (`dateInitial`/`dateFinal`) para achar o que cobre o ano-alvo. Compare as
+   datas na lista; não use `--de`/`--ate` para isto (ver abaixo).
 3. Confirme `filesCount > 0` na busca (ou `hasImages: true` no `details`), pegue o `{GUID}`, liste as imagens e leia.
 
 Ou seja: **encontre o LIVRO pela cota e pela data**, depois leia as imagens — em vez de
 esperar que o motor encontre a PESSOA. É mais rápido, mais completo e evita falsos negativos.
+
+**Busca por período (`--de`/`--ate`).** Serve para o que tem data própria: processo, passaporte,
+habilitação, escritura.
+
+```bash
+python scripts/digitarq.py search "TERMO" --de 1850 --ate 1859
+```
+
+O servidor só devolve o documento que cabe **inteiro** no período. Testado em 31/12/2026: um livro
+de batismos de Tavira, de 1814 a 1831, veio com o período exato e sumiu quando o período começava
+em 1815 ou acabava em 1830. A ficha sem data também some: numa busca larga, eram 17.689 em 465.180.
+A data é a da ficha no catálogo: um processo de 1850 pode trazer um batismo de 1780.
+Por isso, um zero com período não é prova. Alargue as datas ou repita sem elas; para livros, use
+`--sort dateInitial` sem período.
 
 ---
 

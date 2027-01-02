@@ -602,7 +602,19 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _safe_stdout() -> None:
+    """Saida em UTF-8: em cp1252 (Windows), um nome polaco no ficheiro rebentava o
+    print depois do envio, e quem repetia o comando mandava duas vezes."""
+    # No stderr, o que nem UTF-8 escreve sai como \udcXX: o diagnostico nao perde a letra.
+    for stream, erros in ((sys.stdout, "replace"), (sys.stderr, "backslashreplace")):
+        try:
+            stream.reconfigure(encoding="utf-8", errors=erros)
+        except (AttributeError, ValueError):  # pragma: no cover
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _safe_stdout()
     parser = _build_parser()
     args = parser.parse_args(argv)
     no_emoji = not args.keep_emoji

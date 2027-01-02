@@ -10,6 +10,7 @@ aceita `fromIndex`/`sortField`. Isso foi verificado a mao contra a API real em
 07/09/2026 e esta documentado em references/01. Se o ANTT mudar o contrato, estes
 testes continuam verdes e a producao quebra. O aviso vive aqui de proposito.
 """
+import json
 import sys
 from pathlib import Path
 
@@ -348,3 +349,121 @@ def test_images_lote_vazio_apos_fim_preserva_total(monkeypatch):
         return {"fromIndex": 8, "total": 5, "results": []}
     monkeypatch.setattr(digitarq, "_get_json", fake)
     assert digitarq.list_images(None, "guid", start=8, delay=0) == ([], 5)
+
+
+# --------------------------------------------------------------------------- #
+# Busca por periodo (--de/--ate)
+# --------------------------------------------------------------------------- #
+def _busca_com(monkeypatch, *args):
+    vistos = []
+
+    def fake(session, url, params=None, delay=0):
+        vistos.append(dict(params))
+        return {"total": 0, "results": []}
+
+    monkeypatch.setattr(digitarq, "_get_json", fake)
+    monkeypatch.setattr(sys, "argv", ["digitarq.py", "search", "TERMO", *args])
+    digitarq.main()
+    return vistos
+
+
+def test_ano_vira_o_primeiro_e_o_ultimo_dia(monkeypatch):
+    """O servidor responde HTTP 500 a `dateInitial=1850`."""
+    p = _busca_com(monkeypatch, "--de", "1850", "--ate", "1859")[0]
+    assert (p["dateInitial"], p["dateFinal"]) == ("1850-01-01", "1859-12-31")
+
+
+def test_data_completa_e_um_lado_so(monkeypatch):
+    p = _busca_com(monkeypatch, "--de", "1850-03-02")[0]
+    assert p["dateInitial"] == "1850-03-02" and "dateFinal" not in p
+
+
+def test_sem_datas_nada_muda_no_pedido(monkeypatch):
+    p = _busca_com(monkeypatch)[0]
+    assert "dateInitial" not in p and "dateFinal" not in p
+
+
+def test_periodo_avisa_que_livro_que_atravessa_fica_de_fora(monkeypatch, capsys):
+    """Sem o aviso, o livro de 1814 a 1831 some de uma busca por 1820-1829 e o zero
+    parece dizer que ele nao existe."""
+    _busca_com(monkeypatch, "--de", "1820", "--ate", "1829")
+    assert "INTEIRO" in capsys.readouterr().err
+    _busca_com(monkeypatch, "--de", "1820", "--json")
+    assert any("INTEIRO" in n for n in json.loads(capsys.readouterr().out)["notes"])
+
+
+@pytest.mark.parametrize("mau", ["185", "1850-13-01", "1850-02-30", "1850-1-1", "18/50",
+                                 "\u0661\u0668\u0665\u0660"])
+def test_data_invalida_e_recusada_antes_do_pedido(monkeypatch, mau):
+    with pytest.raises(SystemExit) as e:
+        _busca_com(monkeypatch, "--de", mau)
+    assert e.value.code == 2
+
+
+def test_periodo_ao_contrario_e_recusado():
+    """O servidor responde 0, sem dizer que o periodo esta trocado."""
+    with pytest.raises(digitarq.DigitarqError):
+        digitarq.search(None, "TERMO", de="1859-01-01", ate="1850-01-01")
+
+
+def test_periodo_segue_em_todas_as_paginas(monkeypatch):
+    """Os parametros sao refeitos a cada pagina: sem o periodo na segunda, entravam
+    documentos de outros anos no fim da lista."""
+    registo = []
+    monkeypatch.setattr(digitarq, "_get_json", fabricar_api(25, registo=registo))
+    monkeypatch.setattr(digitarq.time, "sleep", lambda _s: None)
+    digitarq.search(None, "TERMO", limit=25, sort="reference_code", with_images=True,
+                    de="1850-01-01", ate="1859-12-31")
+    assert len(registo) >= 3
+    assert all((p["dateInitial"], p["dateFinal"], p["hasImages"])
+               == ("1850-01-01", "1859-12-31", "true") for p in registo)
+
+
+def test_pagina_vazia_com_total_nao_passa_por_zero(monkeypatch):
+    monkeypatch.setattr(digitarq, "_get_json",
+                        lambda *a, **k: {"total": 269, "results": []})
+    _, total, notas = digitarq.search(None, "TERMO")
+    assert total == 269 and any("INCOMPLETA" in n for n in notas)
+
+
+def test_quem_importa_a_funcao_tambem_pode_passar_so_o_ano(monkeypatch):
+    registo = []
+    monkeypatch.setattr(digitarq, "_get_json", fabricar_api(1, registo=registo))
+    digitarq.search(None, "TERMO", de="1850-03-01", ate="1850")
+    assert (registo[0]["dateInitial"], registo[0]["dateFinal"]) == ("1850-03-01", "1850-12-31")
+    for mau in ("185", "", 0, ("1850", "1859")):
+        with pytest.raises(digitarq.DigitarqError):
+            digitarq.search(None, "TERMO", de=mau)
+
+
+def test_saida_normal_nao_diz_sem_resultados_quando_o_total_diz_outra_coisa(monkeypatch, capsys):
+    monkeypatch.setattr(digitarq, "_get_json", lambda *a, **k: {"total": 269, "results": []})
+    monkeypatch.setattr(sys, "argv", ["digitarq.py", "search", "TERMO"])
+    digitarq.main()
+    saida = capsys.readouterr().out
+    assert "INCOMPLETA" in saida and "sem resultados" not in saida
+
+
+@pytest.mark.parametrize("resposta", [None, [], {"total": 1, "results": [None]},
+                                      {"total": 269, "results": None}, {}])
+def test_resposta_fora_do_formato_e_erro_e_nao_zero(monkeypatch, resposta):
+    monkeypatch.setattr(digitarq, "_get_json", lambda *a, **k: resposta)
+    with pytest.raises(digitarq.DigitarqError, match="nao e um zero"):
+        digitarq.search(None, "TERMO")
+
+
+@pytest.mark.parametrize("total", ["1e400", '"erro"', "null", "false"])
+def test_total_que_nao_e_numero_nao_vira_zero(monkeypatch, capsys, total):
+    monkeypatch.setattr(digitarq, "_get_json", lambda *a, **k: json.loads(
+        '{"total": %s, "results": []}' % total))
+    monkeypatch.setattr(sys, "argv", ["digitarq.py", "search", "TERMO"])
+    digitarq.main()
+    saida = capsys.readouterr().out
+    assert "nao e um zero" in saida and "sem resultados" not in saida
+
+
+def test_quantidade_infinita_e_ficha_vazia(monkeypatch):
+    assert digitarq._files_label({"filesCount": float("inf")}) == "?"
+    monkeypatch.setattr(digitarq, "_get_json", lambda *a, **k: None)
+    monkeypatch.setattr(sys, "argv", ["digitarq.py", "details", "0" * 32])
+    assert digitarq.main() == 1

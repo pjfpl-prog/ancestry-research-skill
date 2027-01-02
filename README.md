@@ -265,15 +265,25 @@ genealogias de famílias específicas ou credenciais. Use sempre placeholders (`
 
   | Autor | O que veio | Onde está |
   |---|---|---|
-  | viniciusdsandrade | teste da Maria, filtro por coleção, erros do índice de óbito, "digo", leis do registro civil, busca no cartório (PRs 303 a 306, 317, 332, 333) | 02, 03, 04, 08 |
+  | jotage0410 | teste contra recado escondido nos guias (PR 253) | `tests/test_repo_hygiene.py` |
+  | viniciusdsandrade | teste da Maria, filtro por coleção, erros do índice de óbito, "digo", leis do registro civil, busca no cartório, ritmo do FamilySearch, assento lido por dois agentes, perguntas à família (PRs 302 a 306, 317, 328, 332, 333, 362) | 02, 03, 04, 06, 08, 09 |
   | oprprfbio | GeneaPT, dispensas de Braga, inventários de Viana, pausa por site, listas japonesas (issues 552, 643, 644, 650 a 652) | 04, 08, 19, 20 |
-  | brunomartinsmv | antepassados indígenas (PR 27) | 21 |
+  | brunomartinsmv | antepassados indígenas; filho nascido depois da morte dos pais, no auditor (PR 27) | 07, 21 |
   | jaopanes | CISEI (PR 257) | 19 |
   | lchenri | imigrantes do Espírito Santo (issue 238) | 19 |
   | rodrigoleonessa, lucianolbasso-svg | Antenati (PR 62, issue 213) | 19 |
   | carloshbcabral | Galiza e Polônia (PRs 41 e 36) | 19 |
   | henriquedpl, jefterxavier | Alemanha (PRs 182 e 169) | 19 |
   | gabrielts0 | imigração japonesa (issue 89) | 19 |
+  | t1zzo | saída sempre em UTF-8 no Windows (PR 276) | os cinco programas de `scripts/` |
+  | MagnusIIIBR | "exato" no nome da mãe; carteira de identidade (PRs 1117 e 1116) | 02, 09 |
+  | npxchaos | listar o índice de um filme por período (PR 1122) | 02 |
+  | stormofsteel, IgorCifer | prenome do pai dentro do filme; criança sem sobrenome (issue 669, PR 657) | 02 |
+  | henriquedpl, FellipeMAF, rarf | "(0)" ao carregar, "Visualização de fatos", repetir a busca que deu certo (PR 85, issues 193 e 194, PR 742) | 02 |
+  | davimaciel1, mellki1, uaijoaopaulo, gabrielmarrocos | títulos e botões que enganam; Record Atlas (PRs 183, 187, 214, 1139 e 1108, issue 222) | 02, 08 |
+  | rafaelrogel, alanutt | tombo.pt e passaportes de Aveiro (PRs 28 e 649) | 08 |
+  | bruschu, araujogbs, almeidafb | certificado de reservista; frase que junta colunas; data-limite da morte (PRs 590, 448, 230 e 254) | 09, 18 |
+  | rafaelperoco, pauli-cc | nascimentos do Sul na coleção do Rio (issues 667 e 92) | 02 |
 
 ## Integração dos aprendizados de pesquisa — 07/09/2026
 
